@@ -4,6 +4,7 @@ import com.groupcollections.identity.DevSmsSender;
 import com.groupcollections.identity.PhoneNormalizer;
 import com.groupcollections.security.PhoneCipher;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -33,10 +34,12 @@ public class DevPayoutController {
 
   private final JdbcTemplate jdbc;
   private final PhoneCipher phones;
+  private final Clock clock;
 
-  public DevPayoutController(JdbcTemplate jdbc, PhoneCipher phones) {
+  public DevPayoutController(JdbcTemplate jdbc, PhoneCipher phones, Clock clock) {
     this.jdbc = jdbc;
     this.phones = phones;
+    this.clock = clock;
   }
 
   @PostMapping("/goals/{goalId}/settle")
@@ -48,7 +51,7 @@ public class DevPayoutController {
     UUID contributionId = UUID.randomUUID();
     String reference = "e2e-" + contributionId;
     String payer = "+233240000777";
-    Instant now = Instant.now();
+    Instant now = Instant.now(clock);
     jdbc.update(
         """
         insert into contributions

@@ -86,12 +86,16 @@ Criteria: AC-ORG-001, AC-ORG-002, AC-ORG-005, AC-ORG-013 (web flows)
   `main` is green with all thirteen. No change is needed, and an attempt to move the bean into the
   shared harness made things worse: it broke `OrganizerRateLimitIT` (which builds its own context and
   does not extend the harness) and destabilised `IdentityClockSeamIT` itself.
-- [ ] T506 If OTP-expiry-via-clock coverage is wanted, give `IdentityClockSeamIT` its own context
-  cleanly rather than by sharing. The blocker is the mutable `@Primary` `Clock` in a shared cached
-  context, not the SMS bean: any test class that needs wall time to pass (for example
-  `OrganizerAuthIT`, which sleeps past the resend window) fails when it inherits the frozen clock.
-  Options: an isolated context via a distinct `@SpringBootTest(properties=…)` on the clock IT that
-  no other class matches, or move the mutable clock out of the bean graph entirely.
+- [x] T506 Closed 2026-11-27 without implementing OTP-expiry-via-clock coverage. The attempted
+  isolation polluted shared Spring contexts and each fix broke a different suite, so the cost
+  outweighed one assertion. Superseded by T507, which catches the actual risk everywhere rather than
+  in one test.
+- [ ] T507 Forbid wall-clock reads in production code: no `Instant.now()`, `LocalDateTime.now()`,
+  `OffsetDateTime.now()`, `System.currentTimeMillis()` or `new Date()` outside tests — time comes
+  from the injected `Clock`. Enforce it as an architecture test or lint rule so it cannot be defeated
+  by Spring context caching, and so it covers every service rather than the one a single IT happens
+  to exercise. **This is the guard T506 wanted:** it fails the moment someone refactors `OtpService`,
+  `SessionService` or a job to call the wall clock directly.
 - [x] T169 Add a deterministic `Clock` test seam for OTP/session expiry and assert the 60-second and
   30-day production defaults. **Done: one shared `support/MutableClock` replaces three private copies;
   `IdentityDefaultsTest` asserts the shipped `application.yml` values (OTP `PT5M`, 5 attempts,
