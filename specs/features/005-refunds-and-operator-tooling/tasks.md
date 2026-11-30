@@ -157,7 +157,7 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   exactly one alert and the success test asserts none. Verified the test fails when the publish is
   removed.**
 - [x] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
-  Seven ITs run with the flag false but none asserted the absence; the only `LOSS_ALLOCATION`
+  Six ITs run with the flag false but none asserted the absence; the only `LOSS_ALLOCATION`
   assertion ran with the flag true, and `RefundPostingTest` gates on the fee amount rather than the
   flag. **Fixed 2026-11-30: `RefundDisableIT.disablingNewRequestsKeepsReadAndVerificationOpen` now
   asserts zero `LOSS_ALLOCATION` rows for a succeeded refund. Verified it fails when the flag is

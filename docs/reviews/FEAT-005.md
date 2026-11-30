@@ -252,7 +252,8 @@ T494 asks for a *fresh CODEOWNER review of the refund posting*. The verdict line
 `@newtronahmed` to set. On the evidence above I would recommend **pass with follow-ups**, with:
 
 - ~~the missing failure alert (T508)~~ — **fixed 2026-11-30**, with a test that fails without it;
-- the `LOSS_ALLOCATION`-absent test added (T509);
+- ~~the `LOSS_ALLOCATION`-absent test (T509)~~ — **fixed 2026-11-30**; `RefundDisableIT` asserts it,
+  and the assertion fails if the flag is flipped;
 - the `GOAL_POOL` overdraw decision (implement, or amend AC-REFUND-007) resolved before
   `REFUND_PROVIDER=paystack`;
 - T502 accepted as the known limitation on the loss branch;
