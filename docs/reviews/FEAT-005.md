@@ -149,3 +149,118 @@ slice persists it, so reconciliation does not depend on that derivation staying 
   isolation. The assertion compares `next_verification_at` against wall-clock `Instant.now()`, so it is
   timing-sensitive; it is unrelated to T500 and worth a separate hardening task.
 
+
+## Review: refund posting path — CODEOWNER sign-off (T494)
+
+- Date: 2026-11-30
+- Range: `main` as of `82bfe46`, covering the posting path introduced in PR #38 and changed since by
+  #51 (`PaystackRefundProvider`, V19) and #53 (verification window)
+- Reviewer: **repository owner (`@newtronahmed`), CODEOWNER of `ledger/` and `payments/`** — this
+  section is the sign-off record; the assessment below is **not** a substitute for the owner's
+  reading
+- Assessment: drafted by an agent session, then reviewed by a fresh-context reviewer against the code.
+  The review found two defects this draft initially missed (the missing failure alert and the
+  overstated `LOSS_ALLOCATION` coverage) and one factual error (the balance trigger's migration); all
+  three are corrected below.
+- Verdict: pending the owner's — see "Sign-off" at the end
+
+### Scope of this review
+
+`ledger/` and `payments/` are the paths `CLAUDE.md` requires a CODEOWNER to review. For FEAT-005 that
+means the code that decides how much money moves and which accounts it moves between:
+
+| File | What it decides |
+| --- | --- |
+| `refund/RefundPosting` | The entries: which accounts, directions and amounts |
+| `refund/RefundCompletionService` | When a set posts, in what transaction, and the `REFUNDED` transition |
+| `ledger/LedgerRepository.postRefund` | Persists the set; balance is enforced by the database |
+| `payout/PayoutRepository.reservedMinorUnits` | How a pending refund holds goal availability |
+| `refund/RefundService` | Reservation, eligibility, after-commit provider call |
+
+### What the money path does
+
+Policy is a **full refund of `A + P + F`** (spec rule 6).
+
+1. A request inserts a `PENDING` refund. The goal amount `A` is then reserved for it by
+   `reservedMinorUnits`, which sums pending/provider-pending refunds against `GOAL_POOL` — no separate
+   reservation row.
+2. On confirmed provider success, `RefundCompletionService.succeed` runs in one transaction:
+   - `REVERSAL` set debits `A` from `GOAL_POOL` or `SUSPENSE`, `P` from `PLATFORM_FEE`, `F` from
+     `FEE`, and credits `PARTNER_HELD` the gross `A + P + F`.
+   - When the flag says the partner retains `F`, a `LOSS_ALLOCATION` set debits `PLATFORM_LOSS` and
+     credits `PARTNER_HELD` for `F` (ADR 0018).
+   - The contribution moves to `REFUNDED`; the refund becomes `SUCCEEDED`; then the reservation is
+     gone because the refund left the pending states.
+3. Every set nets to zero and mixes no currency. This is not left to the code: the
+   `ledger_entries_balanced` constraint trigger (created in `V2`, its function re-created in `V8` after
+   the column renames) raises if a posting set does not net to zero or mixes currencies. It is
+   `DEFERRABLE INITIALLY DEFERRED FOR EACH ROW`, so it fires at commit over each complete
+   `posting_set_id` — the two refund sets are validated separately. An arithmetic error fails the
+   transaction rather than logging a bad row.
+4. Ledger rows are append-only by trigger. Corrections are new entries.
+
+### Findings
+
+| Severity | Location | Finding | Reference | Action |
+| --- | --- | --- | --- | --- |
+| Should-fix (resolved by spec amendment) | `refund/RefundService` | **No `GOAL_POOL` overdraw guard on the refund path.** The spec's failure table says "Refund would overdraw `GOAL_POOL` → refuse; operator reconciles the shortfall; no negative pool" (AC-REFUND-007), and `PayoutService.available` enforces the analogous check for payouts. `RefundService` checks eligibility and payout state but never compares `A` against the goal pool. In practice the refund is of a confirmed contribution whose `A` was credited to the pool, so a negative is hard to reach; but the guard the spec names is absent, and there is no overdraw test. | AC-REFUND-007, spec failure table | **Resolved 2026-11-30 (T510) by amending the spec — but review of that amendment found the overdraw IS reachable under concurrency.** Sequentially, ordering and the reservation prevent it. Concurrently, `RefundCompletionService.succeed` posts the `REVERSAL` without the goal lock that `PayoutService.request` relies on, and `available()` reads four values separately, so a completion can land mid-computation and let a payout be approved against a stale pool. No database guard exists (`assert_posting_set_balanced` is zero-sum only). Tracked as **T512, a blocker for enablement**. A posting-time check was still correctly rejected — it would run after the provider refunded, hiding a money movement rather than preventing one. |
+| Blocker (fixed) | `refund/RefundCompletionService.fail` | **No alert on a definitive provider failure.** `fail()` wrote the event, metric and log but published nothing, and there was no `REFUND_FAILED` value in `Alert.AlertType`. AC-REFUND-003 requires the refund to be "`FAILED` **with an alert**" and the failure table repeats it; T428 was ticked claiming "metrics and alerts (requested, pending, failed, succeeded, age)". Nothing asserted the alert, so a regression could not be caught. Found by review of this record, not by the draft. | AC-REFUND-003, failure table, CLAUDE.md 29 | **Fixed 2026-11-30 (T508)**: `REFUND_FAILED` added and published in `fail()`; `providerFailureReleasesTheReservationWithoutPosting` asserts exactly one alert plus the `refund_events` detail, and the success test asserts none. Verified by removing the publish — the test fails. |
+| Should-fix | `refund/RefundCompletionService` | The `LOSS_ALLOCATION` branch is chosen by the **static** config flag `collections.refunds.partner-retains-processing-fee`, not by the provider's own response. The T401 spike (runbook §9) established the flag is correct for Paystack today, and that the `fully_deducted`/`deducted_amount` fields do **not** report fee return. | AC-REFUND-007, ADR 0018, T401 | Accepted with T502: correct now, but the ledger books a fee loss on an operator-set assumption rather than provider evidence. |
+| Note | `refund/RefundCompletionService` | If `contributions.apply(REFUND_APPROVED)` returns empty, the method throws and the whole transaction rolls back — good. But `markSucceeded` returning `0` also throws, after the ledger rows are already written; the rollback covers it, and the alert path exists for completion failures. | AC-REFUND-002 | Verified by reading; no test exercises the `markSucceeded == 0` branch specifically. |
+| Note | `refund/RefundPosting.loss` | The loss set's `posting_set_id` is derived deterministically from the refund id (`nameUUIDFromBytes`), which makes a duplicate post impossible. The reversal set uses `refund.id()` directly. Both are stable across retries. | ADR 0004 | Accepted. |
+| Note | `refund/RefundService.verify` | The provider call runs outside any transaction and outside a row lock, by design (`CLAUDE.md` rule 27). Correctness against the scheduled job rests on CAS guards on every write, not on locking. | Article IV.1, CLAUDE.md 27 | Accepted; `RefundService.verify` is deliberately not `@Transactional`. |
+
+### Migrations
+
+`V15` (refunds, `refund_events`, the `ledger_entries.refund_id` link, one active refund per
+contribution), `V18` (verification attempts/timestamps), `V19` (client reference, backfilled then
+`NOT NULL` + unique). All additive. **V19 must be applied before the build runs against an existing
+database**, because the refund insert now writes that column.
+
+### Test coverage
+
+| Behaviour | Covered by |
+| --- | --- |
+| One `REVERSAL` set, reversal replaces the reservation, availability drops once | `RefundRequestIT.successPostsTheReversalAndRetainedFeeLoss` (AC-REFUND-002/007) |
+| `LOSS_ALLOCATION` when the flag is **true** | `RefundRequestIT.successPostsTheReversalAndRetainedFeeLoss` |
+| No `LOSS_ALLOCATION` when the flag is **false** | `RefundDisableIT.disablingNewRequestsKeepsReadAndVerificationOpen` (T509) |
+| Suspense refunds debit `SUSPENSE`, not `GOAL_POOL` | `RefundPostingTest.suspenseRefundsDebitSuspense`, `SuspenseReconciliationIT` |
+| Definitive failure posts nothing and releases the reservation | `RefundRequestIT.providerFailureReleasesTheReservationWithoutPosting` |
+| Unknown outcome holds the reservation; verify completes exactly once | `RefundRequestIT.unknownResultStaysPendingAndVerifyCompletes`, `RefundVerificationIT` |
+| Duplicate provider submit is pending, not rejected | `PaystackRefundProviderTest` |
+| Sets net to zero / no mixed currency | database trigger; a unit test would not prove it |
+
+**Not covered, and overstated by this draft on first writing:**
+
+- ~~The flag being `false` produces no loss set~~ — **fixed 2026-11-30 (T509)**; `RefundDisableIT`
+  now asserts the absence, and the assertion fails if the flag is flipped.
+- **No alert on definitive failure** — see the first finding.
+- `GOAL_POOL` overdraw (see the first finding).
+- The `markSucceeded == 0` branch.
+- `RefundPostingTest` is a pure unit test — it does not execute the database balance trigger, and no
+  dedicated negative test of that trigger exists on the refund path.
+
+### Reviewed and accepted, not re-reviewed here
+
+The ledger's own invariants (`V2`, `V8`), append-only guards and the payout posting path were
+reviewed in their own slices (T365 remains open for the payout posting). This section covers the
+refund path only.
+
+### Sign-off
+
+T494 asks for a *fresh CODEOWNER review of the refund posting*. The verdict line above is left for
+`@newtronahmed` to set. On the evidence above I would recommend **pass with follow-ups**, with:
+
+- ~~the missing failure alert (T508)~~ — **fixed 2026-11-30**, with a test that fails without it;
+- ~~the `LOSS_ALLOCATION`-absent test (T509)~~ — **fixed 2026-11-30**; `RefundDisableIT` asserts it,
+  and the assertion fails if the flag is flipped;
+- ~~the `GOAL_POOL` overdraw decision~~ — **resolved 2026-11-30 (T510)** by amending the spec (rule 12);
+- **T512: take the goal row lock when a refund completion posts its `REVERSAL`.** Found by review of
+  the T510 amendment. The overdraw is reachable under concurrency and nothing in the database stops
+  it. This blocks `REFUND_PROVIDER=paystack` alongside T494.
+- T502 accepted as the known limitation on the loss branch;
+- acknowledging that this review is by the repository's only CODEOWNER, so it is not an independent
+  second opinion.
+
+To record the verdict, change the `Verdict:` line in the header of this section and the T494 line in
+`specs/features/005-refunds-and-operator-tooling/tasks.md`, and note the date.

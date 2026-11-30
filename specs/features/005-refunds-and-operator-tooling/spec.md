@@ -138,6 +138,30 @@ inflating a goal, and every action is attributable, idempotent and safe against 
     band and follows ADR 0013's manual recovery. No ledger or provider refund automation runs until
     the P2 recovery slice.
 
+12. **No `GOAL_POOL` overdraw.** A refund does not carry its own balance check. Two reasons, and
+    they differ in strength:
+
+    **Sequential paths are covered by ordering.** A refund is refused while any payout for the goal
+    is in flight and after one has completed (AC-REFUND-005), and a payout's available balance is
+    the pool minus everything reserved, which includes pending refunds. A refund and a payout
+    therefore never claim the same funds in sequence.
+
+    **Concurrent paths are NOT yet covered.** `RefundCompletionService.succeed` posts the `REVERSAL`
+    without taking the goal row lock, while `PayoutService.request` holds that lock and computes
+    available from several separate reads. A refund completion committing between those reads lets
+    a payout be approved against a stale pool, which can drive `GOAL_POOL` negative. This is a
+    pre-existing defect tracked as T512; the writer-side lock is the fix (CLAUDE.md rule 25).
+
+    **There is no database backstop.** `assert_posting_set_balanced` enforces only that each set nets
+    to zero and uses one currency; nothing constrains a per-goal `GOAL_POOL` balance to be
+    non-negative. An overdraw posts silently.
+
+    **Amended 2026-11-30 (T510):** the earlier failure-table row required the refund posting to
+    refuse an overdraw itself. That check was never implemented and would run *after* the provider
+    had already refunded, so refusing there would hide a money movement rather than prevent one.
+    Any real check belongs on the request path, and must not be added before T512 makes that path
+    race-free.
+
 ## Acceptance criteria
 
 | ID | Priority | Given / When / Then | Test level |
@@ -149,7 +173,7 @@ inflating a goal, and every action is attributable, idempotent and safe against 
 | AC-REFUND-011 | P1 | Given a provider-pending refund that stays unresolved, when the scheduled verification runs, then it re-verifies only due refunds with bounded exponential backoff and records each attempt, and after the configured maximum it marks verification exhausted with one alert; no ledger posts, the reservation stays held and a later manual verify still posts exactly once. | Integration |
 | AC-REFUND-005 | P1 | Given an active payout, a completed payout, or a `FAILED`/`CANCELLED` payout for the goal, when a refund is requested, then active returns `409 PAYOUT_IN_FLIGHT` (naming the payout id and state), completed returns `REFUND_AFTER_PAYOUT` for every contribution including money left after a partial payout, failed/cancelled allow the refund, and a blocked request creates no refund or provider call. | Integration |
 | AC-REFUND-006 | P1 | Given concurrent refund requests for one contribution, when they race, then exactly one active refund/provider call exists and the other returns the original or `REFUND_IN_PROGRESS`. | Integration |
-| AC-REFUND-007 | P1 | Given the accepted full-refund policy, when a refund succeeds, then one `REVERSAL` set debits `A` from `GOAL_POOL` or `SUSPENSE`, `P` from `PLATFORM_FEE` and `F` from `FEE`, credits `PARTNER_HELD` the gross `A + P + F` Paystack refunds, and — only when Paystack retains `F` — a `LOSS_ALLOCATION` set in the same transaction debits `PLATFORM_LOSS` and credits `PARTNER_HELD` for `F`; every set nets to zero and no account goes negative except the allowed `PARTNER_HELD` `F` obligation. | Integration |
+| AC-REFUND-007 | P1 | Given the accepted full-refund policy, when a refund succeeds, then one `REVERSAL` set debits `A` from `GOAL_POOL` or `SUSPENSE`, `P` from `PLATFORM_FEE` and `F` from `FEE`, credits `PARTNER_HELD` the gross `A + P + F` Paystack refunds, and — only when Paystack retains `F` — a `LOSS_ALLOCATION` set in the same transaction debits `PLATFORM_LOSS` and credits `PARTNER_HELD` for `F`; every set nets to zero and no account goes negative except the allowed `PARTNER_HELD` `F` obligation (this criterion governs the refund's own posting set; for a later payout driving `GOAL_POOL` negative under concurrency, see rule 12 and T512). | Integration |
 | AC-REFUND-008 | P1 | Given a non-operator, foreign contribution or phone in the audit payload, when the action is attempted, then it is unauthorized/not found and no phone is stored or returned. | Integration |
 | AC-REFUND-009 | P2 | Given a completed payout, when the operator opens a post-payout recovery request, then the request and recovery outcome are audited without changing the goal pool until a loss is approved. | Integration |
 | AC-REFUND-010 | P2 | Given an unrecoverable post-payout shortfall, when an authorized operator approves a loss, then one `LOSS_ALLOCATION` posting moves the shortfall to `PLATFORM_LOSS` with a reason; no negative pool. | Integration |
@@ -180,7 +204,7 @@ inflating a goal, and every action is attributable, idempotent and safe against 
 | Provider stays unknown after the maximum automatic checks | Mark verification exhausted; one alert; reservation held; manual verify still allowed | AC-REFUND-011 |
 | New refund while refunds are disabled | `409 REFUNDS_DISABLED`; no refund/provider call; read, verify and completion still work | Rule 10 |
 | Provider reports success twice | One ledger set, one `REFUNDED` transition | AC-REFUND-002 |
-| Refund would overdraw `GOAL_POOL` | Refuse; operator reconciles the shortfall; no negative pool | AC-REFUND-007 |
+| Refund would overdraw `GOAL_POOL` | Refused in sequence by AC-REFUND-005 and the reservation; **not yet prevented under concurrency** (T512: the refund completion does not take the goal lock the payout request relies on). No database backstop. See rule 12. | AC-REFUND-005, rule 12, T512 |
 | Suspense item resolved twice | One winner; second 409; audit unchanged | AC-OPS-006 |
 | Misc-income before timeout | 409 `SUSPENSE_NOT_AGED`; no posting | AC-OPS-004 |
 | Same operator proposes and approves income | 409 `DUAL_CONTROL_REQUIRED`; no posting | AC-OPS-009 |

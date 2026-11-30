@@ -145,6 +145,49 @@ Criteria: AC-REFUND-009, AC-REFUND-010, AC-OPS-007, AC-OPS-008
 - [x] T501 Gate new refund requests separately from read/verify/completion so disabling
   `REFUNDS_ENABLED` does not unregister the verification job or strand pending refunds.
 
+## T494 sign-off findings (2026-11-30)
+
+Found while preparing the refund-posting sign-off record, by a fresh-context review of the money path.
+
+- [x] T508 Publish an alert on a definitive provider failure. `RefundCompletionService.fail` wrote the
+  event, metric and log but published nothing, and `Alert.AlertType` had no `REFUND_FAILED` value.
+  AC-REFUND-003 requires the refund to be `FAILED` **with an alert**, and T428 was ticked claiming
+  alerts for the failed path. **Fixed 2026-11-30: `REFUND_FAILED` added and published in `fail()`,
+  documented in the runbook alert table; `providerFailureReleasesTheReservationWithoutPosting` asserts
+  exactly one alert and the success test asserts none. Verified the test fails when the publish is
+  removed.**
+- [x] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
+  Six ITs run with the flag false but none asserted the absence; the only `LOSS_ALLOCATION`
+  assertion ran with the flag true, and `RefundPostingTest` gates on the fee amount rather than the
+  flag. **Fixed 2026-11-30: `RefundDisableIT.disablingNewRequestsKeepsReadAndVerificationOpen` now
+  asserts zero `LOSS_ALLOCATION` rows for a succeeded refund. Verified it fails when the flag is
+  flipped to true.**
+- [x] T510 Decide the `GOAL_POOL` overdraw guard. Resolved 2026-11-30 by amending the spec, not the
+  code. The check the failure table promised was never implemented, and adding it at posting time
+  would run *after* the provider had refunded — refusing there would hide a money movement rather
+  than prevent one. Spec rule 12 records the sequential invariant and the reasoning; the
+  failure-table row no longer claims a guard that does not exist. **Review of this amendment found
+  the overdraw IS reachable under concurrency — that is T512, below, and it blocks enablement.**
+- [ ] T512 Take the goal row lock when a refund completion posts its `REVERSAL`.
+  `RefundCompletionService.succeed` locks the refund and contribution rows but not the goal, while
+  `PayoutService.request` holds the goal lock and computes `available()` from several separate reads
+  (`goalPoolBalance`, `settledGoalAmount`, `completedMinorUnits`, `reservedMinorUnits`). A refund
+  completion committing between those reads lets a payout be approved against a stale pool, which can
+  drive `GOAL_POOL` negative — and nothing in the database stops it (`assert_posting_set_balanced`
+  enforces only zero-sum and single currency). Fix: `goals.lockById(refund.goalId())` as the **first
+  statement of `succeed`**, before `findRefundCandidateForUpdate`, which means injecting
+  `GoalRepository` (it has no goal dependency today). Placement is load-bearing: `RefundService.request`
+  takes the goal lock *before* the contribution row, so locking late would invert the order to
+  contribution → goal and deadlock against it (ABBA). A goal-first lock matches every other taker —
+  `RefundService`, `PayoutService`, `PayoutCompletionService` — and either transaction going second
+  then reads a committed state. Add a concurrency test racing a refund completion against a payout
+  request. The refund row lock is taken in `process`, not `succeed`.
+  **Blocks `REFUND_PROVIDER=paystack` alongside T494.**
+- [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
+  `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
+  bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
+  rolls back), so this is observability.
+
 ## Close-out (2026-11-27)
 
 - [ ] T503 Add the missing `RefundConfigIT` claimed by T402. Assert the shipped defaults for
