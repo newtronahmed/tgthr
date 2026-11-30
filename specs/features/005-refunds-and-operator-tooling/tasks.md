@@ -191,6 +191,13 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
   rolls back), so this is observability.
 
+- [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. The
+  balance trigger (`assert_posting_set_balanced`) enforces only per-set zero-sum and single currency,
+  so today the only thing preventing an overdraw is lock ordering — a property of application code,
+  which the next writer can forget. A deferred constraint trigger evaluating the affected goal's
+  `GOAL_POOL` total at commit would make the invariant structural, in the same spirit as the existing
+  balance trigger, and would remove the reliance on every writer taking the right lock in the right
+  order. Needs an ADR (it adds a constraint to the ledger tables). **Proposed by review of T512.**
 - [ ] T513 Write the concurrency regression test for T512's goal lock. An attempt was made and
   discarded: it called `RefundCompletionService.process` directly while holding the goal row in a
   second transaction, but the holder's latch released early and the completion never contended, so it
