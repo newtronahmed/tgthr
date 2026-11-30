@@ -328,6 +328,8 @@ class RefundRequestIT extends ApiIntegrationTest {
         .isEqualTo(2);
     assertThat(payouts.reservedMinorUnits(contribution.goalId())).isZero();
     assertThat(PAYSTACK.refundBodies()).hasSize(1);
+    // A successful refund must not raise the failure alert.
+    assertThat(alertCount(Alert.AlertType.REFUND_FAILED)).isZero();
 
     assertThatThrownBy(
             () ->
@@ -352,6 +354,12 @@ class RefundRequestIT extends ApiIntegrationTest {
     assertThat(refundRow(refundId).get("state")).isEqualTo("FAILED");
     assertThat(count("select count(*) from ledger_entries where refund_id = ?", refundId)).isZero();
     assertThat(payouts.reservedMinorUnits(contribution.goalId())).isZero();
+
+    // AC-REFUND-003 says FAILED "with an alert": a definitive provider failure is money that did
+    // not
+    // move as intended, so it must reach an operator rather than only the log.
+    assertThat(alertCount(Alert.AlertType.REFUND_FAILED)).isEqualTo(1);
+    assertThat(lastFailedDetail(refundId)).contains("PROVIDER_REFUND_FAILED");
   }
 
   @Test
@@ -660,6 +668,17 @@ class RefundRequestIT extends ApiIntegrationTest {
         """
         select detail from refund_events
         where refund_id = ? and event = 'PROVIDER_PENDING'
+        order by id desc limit 1
+        """,
+        String.class,
+        refundId);
+  }
+
+  private String lastFailedDetail(UUID refundId) {
+    return jdbc.queryForObject(
+        """
+        select detail from refund_events
+        where refund_id = ? and event = 'FAILED'
         order by id desc limit 1
         """,
         String.class,

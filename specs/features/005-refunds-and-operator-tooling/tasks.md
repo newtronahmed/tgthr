@@ -149,11 +149,13 @@ Criteria: AC-REFUND-009, AC-REFUND-010, AC-OPS-007, AC-OPS-008
 
 Found while preparing the refund-posting sign-off record, by a fresh-context review of the money path.
 
-- [ ] T508 Publish an alert on a definitive provider failure. `RefundCompletionService.fail` writes the
-  event, metric and log but publishes nothing, and `Alert.AlertType` has no `REFUND_FAILED` value.
+- [x] T508 Publish an alert on a definitive provider failure. `RefundCompletionService.fail` wrote the
+  event, metric and log but published nothing, and `Alert.AlertType` had no `REFUND_FAILED` value.
   AC-REFUND-003 requires the refund to be `FAILED` **with an alert**, and T428 was ticked claiming
-  alerts for the failed path. Add the alert type, publish in `fail()`, and assert it in
-  `providerFailureReleasesTheReservationWithoutPosting`. **Blocks provider enablement alongside T494.**
+  alerts for the failed path. **Fixed 2026-11-30: `REFUND_FAILED` added and published in `fail()`,
+  documented in the runbook alert table; `providerFailureReleasesTheReservationWithoutPosting` asserts
+  exactly one alert and the success test asserts none. Verified the test fails when the publish is
+  removed.**
 - [ ] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
   Seven ITs run with the flag false but none asserts the absence; the only `LOSS_ALLOCATION`
   assertion runs with the flag true, and `RefundPostingTest` gates on the fee amount rather than the

@@ -24,6 +24,7 @@ public record Alert(AlertType type, String reference, String detail) {
     PAYOUT_BLOCKED_FROZEN,
     REFUND_PROVIDER_PENDING,
     REFUND_VERIFICATION_EXHAUSTED,
+    REFUND_FAILED,
     REFUND_COMPLETION_FAILED
   }
 }

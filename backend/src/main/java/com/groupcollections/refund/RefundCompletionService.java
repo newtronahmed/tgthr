@@ -152,6 +152,13 @@ public class RefundCompletionService {
         result.failureCode(),
         now);
     meters.counter("refunds.failed").increment();
+    // AC-REFUND-003 requires FAILED "with an alert": a definitive provider failure is a refund that
+    // will not happen unless an operator acts, so it must not be log-only.
+    alerts.publish(
+        new Alert(
+            Alert.AlertType.REFUND_FAILED,
+            refund.id().toString(),
+            "provider rejected the refund: " + result.failureCode()));
     log.warn(
         "event=refund_failed refundId={} contributionId={} failureCode={}",
         refund.id(),
