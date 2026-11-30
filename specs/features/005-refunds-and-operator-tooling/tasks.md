@@ -145,6 +145,28 @@ Criteria: AC-REFUND-009, AC-REFUND-010, AC-OPS-007, AC-OPS-008
 - [x] T501 Gate new refund requests separately from read/verify/completion so disabling
   `REFUNDS_ENABLED` does not unregister the verification job or strand pending refunds.
 
+## T494 sign-off findings (2026-11-30)
+
+Found while preparing the refund-posting sign-off record, by a fresh-context review of the money path.
+
+- [ ] T508 Publish an alert on a definitive provider failure. `RefundCompletionService.fail` writes the
+  event, metric and log but publishes nothing, and `Alert.AlertType` has no `REFUND_FAILED` value.
+  AC-REFUND-003 requires the refund to be `FAILED` **with an alert**, and T428 was ticked claiming
+  alerts for the failed path. Add the alert type, publish in `fail()`, and assert it in
+  `providerFailureReleasesTheReservationWithoutPosting`. **Blocks provider enablement alongside T494.**
+- [ ] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
+  Seven ITs run with the flag false but none asserts the absence; the only `LOSS_ALLOCATION`
+  assertion runs with the flag true, and `RefundPostingTest` gates on the fee amount rather than the
+  flag. A regression hardcoding `feeRetained=true` would pass the whole suite.
+- [ ] T510 Decide the `GOAL_POOL` overdraw guard. The spec's failure table says a refund that would
+  overdraw `GOAL_POOL` is refused, and `PayoutService.available` enforces the analogous rule for
+  payouts, but `RefundService` never checks it and no overdraw test exists. Either implement the
+  check or amend AC-REFUND-007 before enabling the provider.
+- [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
+  `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
+  bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
+  rolls back), so this is observability.
+
 ## Close-out (2026-11-27)
 
 - [ ] T503 Add the missing `RefundConfigIT` claimed by T402. Assert the shipped defaults for
