@@ -146,10 +146,13 @@ inflating a goal, and every action is attributable, idempotent and safe against 
     the pool minus everything reserved, which includes pending refunds. A refund and a payout
     therefore never claim the same funds in sequence.
 
-    **Concurrent paths are covered by the same goal lock.** Every writer that changes what a goal's
-    pool or reservation can fund takes the goal row first: a refund completion (`REVERSAL`), a payout
-    request, and a withdrawal. `PayoutService.request` holds that lock while it computes available
-    from several reads, so a completing refund cannot land between them (T512, fixed 2026-11-30).
+    **Concurrent paths are covered by the same goal lock, for every writer that can *debit* the
+    pool.** A refund completion (`REVERSAL`), a payout request and a payout completion each take the
+    goal row first, and `PayoutService.request` holds it while computing available from several
+    reads, so a completing refund cannot land between them (T512, fixed 2026-11-30). Writers that can
+    only *credit* the pool or *free* a reservation — suspense reclassification, a failed or cancelled
+    payout — do not take it, which is safe in that direction: they can understate a concurrent
+    available balance but never overdraw it.
 
     **There is no database backstop.** `assert_posting_set_balanced` enforces only that each set nets
     to zero and uses one currency; nothing constrains a per-goal `GOAL_POOL` balance to be

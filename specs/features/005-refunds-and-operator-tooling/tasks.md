@@ -182,15 +182,22 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `RefundService`, `PayoutService`, `PayoutCompletionService` — and either transaction going second
   then reads a committed state. Add a concurrency test racing a refund completion against a payout
   request. The refund row lock is taken in `process`, not `succeed`.
-  **Blocks `REFUND_PROVIDER=paystack` alongside T494.** **Fixed 2026-11-30: `succeed` now takes
-  `goals.lockById(refund.goalId())` as its first statement, before the contribution row, with the
-  ordering rationale recorded in code. `RefundGoalLockIT` proves it deterministically — it holds the
-  goal row in a separate transaction and asserts a completion cannot finish while it is held;
-  verified the test fails when the lock is removed.**
+  **Fix landed 2026-11-30:** `succeed` takes `goals.lockById(refund.goalId())` as its first
+  statement, before the contribution row, with the ordering rationale recorded in code. **The
+  concurrency regression test is still outstanding** — see T513. This task stays open until it
+  exists; the lock is verified by reading and review only, not by a test that can go red.
 - [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
   `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
   rolls back), so this is observability.
+
+- [ ] T513 Write the concurrency regression test for T512's goal lock. An attempt was made and
+  discarded: it called `RefundCompletionService.process` directly while holding the goal row in a
+  second transaction, but the holder's latch released early and the completion never contended, so it
+  proved nothing. A test that cannot go red is worse than none. Needs a harness-level solution — the
+  shared `ApiIntegrationTest` caps the Hikari pool at 2, which starves the third connection such a
+  test needs, and context/provider stubbing made the HTTP path unusable too. Until this exists,
+  `succeed`'s lock is verified by review alone.
 
 ## Close-out (2026-11-27)
 
