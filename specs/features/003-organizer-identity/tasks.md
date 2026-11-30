@@ -90,12 +90,15 @@ Criteria: AC-ORG-001, AC-ORG-002, AC-ORG-005, AC-ORG-013 (web flows)
   isolation polluted shared Spring contexts and each fix broke a different suite, so the cost
   outweighed one assertion. Superseded by T507, which catches the actual risk everywhere rather than
   in one test.
-- [ ] T507 Forbid wall-clock reads in production code: no `Instant.now()`, `LocalDateTime.now()`,
+- [x] T507 Forbid wall-clock reads in production code: no `Instant.now()`, `LocalDateTime.now()`,
   `OffsetDateTime.now()`, `System.currentTimeMillis()` or `new Date()` outside tests — time comes
   from the injected `Clock`. Enforce it as an architecture test or lint rule so it cannot be defeated
   by Spring context caching, and so it covers every service rather than the one a single IT happens
   to exercise. **This is the guard T506 wanted:** it fails the moment someone refactors `OtpService`,
-  `SessionService` or a job to call the wall clock directly.
+  `SessionService` or a job to call the wall clock directly. **Done 2026-11-30:
+  `NoWallClockInProductionTest` scans `src/main/java` and allows only `Instant.now(clock)`; the sole
+  violation (`DevPayoutController`) now takes the injected `Clock`; verified it reports
+  `OtpService.java:131` if `Instant.now()` is reintroduced.**
 - [x] T169 Add a deterministic `Clock` test seam for OTP/session expiry and assert the 60-second and
   30-day production defaults. **Done: one shared `support/MutableClock` replaces three private copies;
   `IdentityDefaultsTest` asserts the shipped `application.yml` values (OTP `PT5M`, 5 attempts,
