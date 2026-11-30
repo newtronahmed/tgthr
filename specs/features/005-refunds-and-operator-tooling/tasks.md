@@ -163,13 +163,20 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   asserts zero `LOSS_ALLOCATION` rows for a succeeded refund. Verified it fails when the flag is
   flipped to true.**
 - [x] T510 Decide the `GOAL_POOL` overdraw guard. Resolved 2026-11-30 by amending the spec, not the
-  code. The overdraw is **unreachable** rather than merely unlikely: a refund is refused while a
-  payout is in flight or after one completes (AC-REFUND-005), and a payout's available balance
-  subtracts pending refunds as reserved, so refund and payout never claim the same `GOAL_POOL`
-  funds. A check at posting time would run *after* the provider had already refunded, so refusing
-  there would hide a money movement rather than prevent one. Spec rule 12 records the invariant and
-  why the guard was deliberately not added; the failure-table row now says "cannot arise" and cites
-  AC-REFUND-005 and rule 12 instead of claiming a check that did not exist.
+  code. The check the failure table promised was never implemented, and adding it at posting time
+  would run *after* the provider had refunded — refusing there would hide a money movement rather
+  than prevent one. Spec rule 12 records the sequential invariant and the reasoning; the
+  failure-table row no longer claims a guard that does not exist. **Review of this amendment found
+  the overdraw IS reachable under concurrency — that is T512, below, and it blocks enablement.**
+- [ ] T512 Take the goal row lock when a refund completion posts its `REVERSAL`.
+  `RefundCompletionService.succeed` locks the refund and contribution rows but not the goal, while
+  `PayoutService.request` holds the goal lock and computes `available()` from several separate reads
+  (`goalPoolBalance`, `settledGoalAmount`, `completedMinorUnits`, `reservedMinorUnits`). A refund
+  completion committing between those reads lets a payout be approved against a stale pool, which can
+  drive `GOAL_POOL` negative — and nothing in the database stops it (`assert_posting_set_balanced`
+  enforces only zero-sum and single currency). Fix: `goals.lockById(refund.goalId())` in `succeed`,
+  mirroring `PayoutCompletionService.complete`, plus a concurrency test racing a refund completion
+  against a payout request. **Blocks `REFUND_PROVIDER=paystack` alongside T494.**
 - [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
   `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction

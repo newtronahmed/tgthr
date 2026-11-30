@@ -138,17 +138,29 @@ inflating a goal, and every action is attributable, idempotent and safe against 
     band and follows ADR 0013's manual recovery. No ledger or provider refund automation runs until
     the P2 recovery slice.
 
-12. **No `GOAL_POOL` overdraw.** A refund does not carry its own balance check, because the ordering
-    makes an overdraw unreachable rather than merely unlikely: a refund is refused while any payout
-    for the goal is in flight and after one has completed (AC-REFUND-005), and a payout's available
-    balance is the pool minus everything reserved, which includes pending refunds. Two operations
-    therefore never claim the same `GOAL_POOL` funds, and a refund that would overdraw cannot reach
-    the posting path. The ledger's balance trigger is the backstop that keeps `GOAL_POOL` from going
-    negative if that ordering is ever broken. **Amended 2026-11-30 (T510):** the earlier failure-table
-    row required the refund posting to refuse an overdraw itself; that check was never implemented
-    and would have run after the provider had already refunded, so it would have hidden a money
-    movement rather than prevented one. Do not add it without also moving the check to the request
-    path, where it is meaningful.
+12. **No `GOAL_POOL` overdraw.** A refund does not carry its own balance check. Two reasons, and
+    they differ in strength:
+
+    **Sequential paths are covered by ordering.** A refund is refused while any payout for the goal
+    is in flight and after one has completed (AC-REFUND-005), and a payout's available balance is
+    the pool minus everything reserved, which includes pending refunds. A refund and a payout
+    therefore never claim the same funds in sequence.
+
+    **Concurrent paths are NOT yet covered.** `RefundCompletionService.succeed` posts the `REVERSAL`
+    without taking the goal row lock, while `PayoutService.request` holds that lock and computes
+    available from several separate reads. A refund completion committing between those reads lets
+    a payout be approved against a stale pool, which can drive `GOAL_POOL` negative. This is a
+    pre-existing defect tracked as T512; the writer-side lock is the fix (CLAUDE.md rule 25).
+
+    **There is no database backstop.** `assert_posting_set_balanced` enforces only that each set nets
+    to zero and uses one currency; nothing constrains a per-goal `GOAL_POOL` balance to be
+    non-negative. An overdraw posts silently.
+
+    **Amended 2026-11-30 (T510):** the earlier failure-table row required the refund posting to
+    refuse an overdraw itself. That check was never implemented and would run *after* the provider
+    had already refunded, so refusing there would hide a money movement rather than prevent one.
+    Any real check belongs on the request path, and must not be added before T512 makes that path
+    race-free.
 
 ## Acceptance criteria
 
@@ -192,7 +204,7 @@ inflating a goal, and every action is attributable, idempotent and safe against 
 | Provider stays unknown after the maximum automatic checks | Mark verification exhausted; one alert; reservation held; manual verify still allowed | AC-REFUND-011 |
 | New refund while refunds are disabled | `409 REFUNDS_DISABLED`; no refund/provider call; read, verify and completion still work | Rule 10 |
 | Provider reports success twice | One ledger set, one `REFUNDED` transition | AC-REFUND-002 |
-| Refund would overdraw `GOAL_POOL` | Cannot arise: a refund is refused while a payout is in flight (`PAYOUT_IN_FLIGHT`) or after one completes (`REFUND_AFTER_PAYOUT`), and a payout's available balance subtracts pending refunds as reserved, so the two claim `GOAL_POOL` mutually exclusively. `GOAL_POOL` cannot go negative because the `assert_posting_set_balanced` trigger rejects any set that does not net to zero. See rule 12. | AC-REFUND-005, rule 12 |
+| Refund would overdraw `GOAL_POOL` | Refused in sequence by AC-REFUND-005 and the reservation; **not yet prevented under concurrency** (T512: the refund completion does not take the goal lock the payout request relies on). No database backstop. See rule 12. | AC-REFUND-005, rule 12, T512 |
 | Suspense item resolved twice | One winner; second 409; audit unchanged | AC-OPS-006 |
 | Misc-income before timeout | 409 `SUSPENSE_NOT_AGED`; no posting | AC-OPS-004 |
 | Same operator proposes and approves income | 409 `DUAL_CONTROL_REQUIRED`; no posting | AC-OPS-009 |
