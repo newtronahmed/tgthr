@@ -174,9 +174,15 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   (`goalPoolBalance`, `settledGoalAmount`, `completedMinorUnits`, `reservedMinorUnits`). A refund
   completion committing between those reads lets a payout be approved against a stale pool, which can
   drive `GOAL_POOL` negative — and nothing in the database stops it (`assert_posting_set_balanced`
-  enforces only zero-sum and single currency). Fix: `goals.lockById(refund.goalId())` in `succeed`,
-  mirroring `PayoutCompletionService.complete`, plus a concurrency test racing a refund completion
-  against a payout request. **Blocks `REFUND_PROVIDER=paystack` alongside T494.**
+  enforces only zero-sum and single currency). Fix: `goals.lockById(refund.goalId())` as the **first
+  statement of `succeed`**, before `findRefundCandidateForUpdate`, which means injecting
+  `GoalRepository` (it has no goal dependency today). Placement is load-bearing: `RefundService.request`
+  takes the goal lock *before* the contribution row, so locking late would invert the order to
+  contribution → goal and deadlock against it (ABBA). A goal-first lock matches every other taker —
+  `RefundService`, `PayoutService`, `PayoutCompletionService` — and either transaction going second
+  then reads a committed state. Add a concurrency test racing a refund completion against a payout
+  request. The refund row lock is taken in `process`, not `succeed`.
+  **Blocks `REFUND_PROVIDER=paystack` alongside T494.**
 - [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
   `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
