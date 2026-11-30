@@ -182,7 +182,11 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `RefundService`, `PayoutService`, `PayoutCompletionService` — and either transaction going second
   then reads a committed state. Add a concurrency test racing a refund completion against a payout
   request. The refund row lock is taken in `process`, not `succeed`.
-  **Blocks `REFUND_PROVIDER=paystack` alongside T494.**
+  **Blocks `REFUND_PROVIDER=paystack` alongside T494.** **Fixed 2026-11-30: `succeed` now takes
+  `goals.lockById(refund.goalId())` as its first statement, before the contribution row, with the
+  ordering rationale recorded in code. `RefundGoalLockIT` proves it deterministically — it holds the
+  goal row in a separate transaction and asserts a completion cannot finish while it is held;
+  verified the test fails when the lock is removed.**
 - [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
   `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
