@@ -97,6 +97,14 @@ class RefundDisableIT extends ApiIntegrationTest {
                 "select count(*) from ledger_entries where refund_id = ? and entry_type = 'REVERSAL'",
                 refundId))
         .isEqualTo(4);
+    // T509: this class runs with `partner-retains-processing-fee=false`, meaning Paystack returns
+    // the processing fee. No fee is lost, so no LOSS_ALLOCATION set may post. Without this, a
+    // regression hardcoding feeRetained=true would pass every other test in the suite.
+    assertThat(
+            count(
+                "select count(*) from ledger_entries where refund_id = ? and entry_type = 'LOSS_ALLOCATION'",
+                refundId))
+        .isZero();
     assertThat(
             rest.exchange(
                     "/operator/refunds/{id}",

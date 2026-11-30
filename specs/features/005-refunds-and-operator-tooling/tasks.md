@@ -156,10 +156,12 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   documented in the runbook alert table; `providerFailureReleasesTheReservationWithoutPosting` asserts
   exactly one alert and the success test asserts none. Verified the test fails when the publish is
   removed.**
-- [ ] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
-  Seven ITs run with the flag false but none asserts the absence; the only `LOSS_ALLOCATION`
-  assertion runs with the flag true, and `RefundPostingTest` gates on the fee amount rather than the
-  flag. A regression hardcoding `feeRetained=true` would pass the whole suite.
+- [x] T509 Assert that `partner-retains-processing-fee=false` produces no `LOSS_ALLOCATION` rows.
+  Seven ITs run with the flag false but none asserted the absence; the only `LOSS_ALLOCATION`
+  assertion ran with the flag true, and `RefundPostingTest` gates on the fee amount rather than the
+  flag. **Fixed 2026-11-30: `RefundDisableIT.disablingNewRequestsKeepsReadAndVerificationOpen` now
+  asserts zero `LOSS_ALLOCATION` rows for a succeeded refund. Verified it fails when the flag is
+  flipped to true.**
 - [ ] T510 Decide the `GOAL_POOL` overdraw guard. The spec's failure table says a refund that would
   overdraw `GOAL_POOL` is refused, and `PayoutService.available` enforces the analogous rule for
   payouts, but `RefundService` never checks it and no overdraw test exists. Either implement the

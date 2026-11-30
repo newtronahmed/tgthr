@@ -222,7 +222,8 @@ database**, because the refund insert now writes that column.
 | Behaviour | Covered by |
 | --- | --- |
 | One `REVERSAL` set, reversal replaces the reservation, availability drops once | `RefundRequestIT.successPostsTheReversalAndRetainedFeeLoss` (AC-REFUND-002/007) |
-| `LOSS_ALLOCATION` when the flag is **true** | `RefundRequestIT.successPostsTheReversalAndRetainedFeeLoss` (the only test asserting any `LOSS_ALLOCATION` row) |
+| `LOSS_ALLOCATION` when the flag is **true** | `RefundRequestIT.successPostsTheReversalAndRetainedFeeLoss` |
+| No `LOSS_ALLOCATION` when the flag is **false** | `RefundDisableIT.disablingNewRequestsKeepsReadAndVerificationOpen` (T509) |
 | Suspense refunds debit `SUSPENSE`, not `GOAL_POOL` | `RefundPostingTest.suspenseRefundsDebitSuspense`, `SuspenseReconciliationIT` |
 | Definitive failure posts nothing and releases the reservation | `RefundRequestIT.providerFailureReleasesTheReservationWithoutPosting` |
 | Unknown outcome holds the reservation; verify completes exactly once | `RefundRequestIT.unknownResultStaysPendingAndVerifyCompletes`, `RefundVerificationIT` |
@@ -231,12 +232,8 @@ database**, because the refund insert now writes that column.
 
 **Not covered, and overstated by this draft on first writing:**
 
-- **The flag being `false` produces no loss set.** Seven ITs run with
-  `partner-retains-processing-fee=false` (`RefundVerificationIT`, `SuspenseReconciliationIT`,
-  `OperatorAuthorizationIT`, `RefundDisableIT`, `OperatorPrivacyIT`, `SuspenseIncomeIT`) but none
-  asserts the absence of `LOSS_ALLOCATION` rows. `RefundPostingTest.zeroProcessingFeeHasNoLossSet`
-  gates on the **fee amount**, not the flag. A regression hardcoding `feeRetained=true` would pass the
-  whole suite. Tracked as T509.
+- ~~The flag being `false` produces no loss set~~ — **fixed 2026-11-30 (T509)**; `RefundDisableIT`
+  now asserts the absence, and the assertion fails if the flag is flipped.
 - **No alert on definitive failure** — see the first finding.
 - `GOAL_POOL` overdraw (see the first finding).
 - The `markSucceeded == 0` branch.
