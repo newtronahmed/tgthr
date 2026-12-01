@@ -48,9 +48,9 @@ We will make a negative per-goal `GOAL_POOL` balance unrepresentable with a **de
 trigger** over `ledger_entries`, evaluated at commit, in the same spirit as the existing balance
 trigger.
 
-The trigger derives the affected goal ids from the new row
-(`coalesce(contributions.goal_id, payouts.goal_id)`), recomputes that goal's `GOAL_POOL` total from
-all entries, and raises if any is negative. It is deferred so that the two halves of a posting set —
+The trigger resolves the affected goal from the new row — **raising if that resolves to zero or more
+than one goal** — recomputes that goal's `GOAL_POOL` total from all entries, and raises if it is
+negative. It does not use a bare `coalesce`; see "Ambiguity must fail, not pass". It is deferred so that the two halves of a posting set —
 and any multi-statement posting — are visible together, exactly as the balance trigger already
 requires.
 
@@ -83,7 +83,14 @@ lock knows every earlier same-goal writer has committed, so its snapshot include
 writer blocks until this one commits, then reads the up-to-date total. That is what the advisory lock
 buys, and it is not optional machinery — it is the mechanism, not belt-and-braces.
 
-The lock is `pg_advisory_xact_lock`, taken at the start of the trigger, released at commit. It must be
+The lock is `pg_advisory_xact_lock`, taken at the start of the trigger, released at commit.
+
+**This depends on `READ COMMITTED` and would silently stop working under `REPEATABLE READ`.** Under
+READ COMMITTED each statement takes a fresh snapshot, so a writer that waited on the lock re-evaluates
+against a view including the predecessor's just-committed rows. Under REPEATABLE READ the
+transaction's snapshot predates the wait, the aggregate would still exclude those rows, and the guard
+would pass when it should fail. The application uses the default isolation level; if that ever
+changes, this trigger must be revisited rather than assumed to still hold. It must be
 **namespaced**: the codebase already uses advisory locks for OTP challenges
 (`OtpChallengeRepository`) and operator guards (`OperatorRepository`), so a bare hash of the goal id
 could collide across domains. A distinct literal prefix per use avoids that.
@@ -104,14 +111,20 @@ forgetful-writer class this ADR exists to close:
 
 Both must **raise**, turning an unattributable posting into a failed transaction rather than a
 silently unguarded one. No current writer hits either case (verified: `contributions.goal_id` and
-`payouts.goal_id` are both `NOT NULL`, and no writer sets both linkage columns), but integration-test
-fixtures insert raw `ledger_entries` rows and some carry no goal attribution at all — those will need
-attention when the trigger lands.
+`payouts.goal_id` are both `NOT NULL`, and no writer sets both linkage columns). Integration-test
+fixtures do insert raw `ledger_entries` rows, and one helper writes `GOAL_POOL` entries with neither
+linkage column — `LedgerPostingIT.insertBalanced`, which will need a goal when the trigger lands.
+Every other raw insert in the suite is attributed. Note also that
+`LedgerPostingIT.aPostingSetRowAppearsAtMostOnce` asserts a `DataIntegrityViolationException` that
+today comes from the unique constraint; once the raise exists the same insert could trip the
+ambiguity rule instead, so that test should assert on the specific constraint rather than the
+exception type.
 
 The derivation must also match the one the application already uses in
-`PayoutRepository.goalPoolBalance` (`c.goal_id = ? or p.goal_id = ?`). Two different definitions of
-"this goal's pool" would be worse than none, so the trigger and that query must agree, and a test
-should assert they do.
+`PayoutRepository.goalPoolBalance` (`c.goal_id = ? or p.goal_id = ?`). The two agree **only while the
+ambiguity raise is in force**: `or` would double-count an entry carrying both linkage columns, while
+resolution picks one, and only the raise guarantees the both-set case never occurs. A test should
+assert the trigger's total equals `goalPoolBalance` for the same goal.
 
 ## Consequences
 
