@@ -146,11 +146,13 @@ inflating a goal, and every action is attributable, idempotent and safe against 
     the pool minus everything reserved, which includes pending refunds. A refund and a payout
     therefore never claim the same funds in sequence.
 
-    **Concurrent paths are NOT yet covered.** `RefundCompletionService.succeed` posts the `REVERSAL`
-    without taking the goal row lock, while `PayoutService.request` holds that lock and computes
-    available from several separate reads. A refund completion committing between those reads lets
-    a payout be approved against a stale pool, which can drive `GOAL_POOL` negative. This is a
-    pre-existing defect tracked as T512; the writer-side lock is the fix (CLAUDE.md rule 25).
+    **Concurrent paths are covered by the same goal lock, for every writer that can *debit* the
+    pool.** A refund completion (`REVERSAL`), a payout request and a payout completion each take the
+    goal row first, and `PayoutService.request` holds it while computing available from several
+    reads, so a completing refund cannot land between them (T512, fixed 2026-11-30). A cancelled
+    payout takes it too. The writers that skip it can only *credit* the pool or *free* a reservation —
+    suspense reclassification and a failed payout — which is safe in that direction: they can
+    understate a concurrent available balance but never overdraw it.
 
     **There is no database backstop.** `assert_posting_set_balanced` enforces only that each set nets
     to zero and uses one currency; nothing constrains a per-goal `GOAL_POOL` balance to be
@@ -159,8 +161,7 @@ inflating a goal, and every action is attributable, idempotent and safe against 
     **Amended 2026-11-30 (T510):** the earlier failure-table row required the refund posting to
     refuse an overdraw itself. That check was never implemented and would run *after* the provider
     had already refunded, so refusing there would hide a money movement rather than prevent one.
-    Any real check belongs on the request path, and must not be added before T512 makes that path
-    race-free.
+    Any real check belongs on the request path.
 
 ## Acceptance criteria
 
@@ -204,7 +205,7 @@ inflating a goal, and every action is attributable, idempotent and safe against 
 | Provider stays unknown after the maximum automatic checks | Mark verification exhausted; one alert; reservation held; manual verify still allowed | AC-REFUND-011 |
 | New refund while refunds are disabled | `409 REFUNDS_DISABLED`; no refund/provider call; read, verify and completion still work | Rule 10 |
 | Provider reports success twice | One ledger set, one `REFUNDED` transition | AC-REFUND-002 |
-| Refund would overdraw `GOAL_POOL` | Refused in sequence by AC-REFUND-005 and the reservation; **not yet prevented under concurrency** (T512: the refund completion does not take the goal lock the payout request relies on). No database backstop. See rule 12. | AC-REFUND-005, rule 12, T512 |
+| Refund would overdraw `GOAL_POOL` | Prevented in sequence by AC-REFUND-005 and the reservation, and under concurrency by the goal row lock taken by every pool writer (T512). No database backstop, so the lock is the guarantee. See rule 12. | AC-REFUND-005, rule 12, T512 |
 | Suspense item resolved twice | One winner; second 409; audit unchanged | AC-OPS-006 |
 | Misc-income before timeout | 409 `SUSPENSE_NOT_AGED`; no posting | AC-OPS-004 |
 | Same operator proposes and approves income | 409 `DUAL_CONTROL_REQUIRED`; no posting | AC-OPS-009 |

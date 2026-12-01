@@ -4,6 +4,7 @@ import com.groupcollections.alerts.Alert;
 import com.groupcollections.alerts.AlertPublisher;
 import com.groupcollections.contribution.ContributionEvent;
 import com.groupcollections.contribution.ContributionRepository;
+import com.groupcollections.goal.GoalRepository;
 import com.groupcollections.ledger.LedgerRepository;
 import com.groupcollections.ledger.PostingSet;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -27,6 +28,7 @@ public class RefundCompletionService {
   private final ContributionRepository contributions;
   private final ReconciliationRepository resolutions;
   private final LedgerRepository ledger;
+  private final GoalRepository goals;
   private final AlertPublisher alerts;
   private final MeterRegistry meters;
   private final Clock clock;
@@ -38,6 +40,7 @@ public class RefundCompletionService {
       ContributionRepository contributions,
       ReconciliationRepository resolutions,
       LedgerRepository ledger,
+      GoalRepository goals,
       AlertPublisher alerts,
       MeterRegistry meters,
       Clock clock,
@@ -48,6 +51,7 @@ public class RefundCompletionService {
     this.contributions = contributions;
     this.resolutions = resolutions;
     this.ledger = ledger;
+    this.goals = goals;
     this.alerts = alerts;
     this.meters = meters;
     this.clock = clock;
@@ -70,6 +74,19 @@ public class RefundCompletionService {
   }
 
   private void succeed(Refund refund, RefundProvider.RefundResult result, Instant now) {
+    // The goal lock must come first, before the contribution row (T512). `PayoutService.request`
+    // holds this lock while it computes `available()`, so a completion that posts the REVERSAL
+    // without it can land between those reads and let a payout be approved against a stale pool,
+    // which drives GOAL_POOL negative with no database constraint to stop it. Taking it before the
+    // contribution row also keeps one global lock order over reachable paths: every other taker
+    // (RefundService, PayoutService, PayoutCompletionService) locks the goal first, so a late lock
+    // here would invert the order and deadlock against a refund request. A contribution
+    // confirmation takes the contribution row before a shared goal lock, but a refund exists only
+    // for a CONFIRMED contribution and CONFIRMED's only exit is the refund, so that shape is
+    // unreachable today; re-check if a new CONFIRMED -> X transition is ever added.
+    if (!goals.lockById(refund.goalId())) {
+      throw new IllegalStateException("refund goal missing");
+    }
     ContributionRepository.RefundCandidate candidate =
         contributions
             .findRefundCandidateForUpdate(refund.contributionId())
