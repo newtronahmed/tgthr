@@ -57,51 +57,74 @@ requires.
 We will add a partial index on `GOAL_POOL` entries to make the recompute a range scan rather than a
 full table scan.
 
-Crucially, the trigger **raises rather than waits**. See the deadlock analysis below; this is the
-constraint that makes the design implementable.
+Crucially, the trigger **raises rather than skips** when a `GOAL_POOL` entry cannot be attributed to
+exactly one goal, and it takes a per-goal advisory lock so that two concurrent writers cannot each
+pass the check against a snapshot that excludes the other. See below for why that lock is the
+mechanism rather than an optimisation.
 
-## Deadlock analysis — the reason for "raise, not wait"
+## Why the trigger takes a per-goal advisory lock
 
-> **Status of this section: reasoned, not measured.** It is written from Postgres lock semantics, not
-> from a reproduction — Docker's runtime was broken when this ADR was drafted, so no experiment was
-> run. The implementation must include a concurrency test that reproduces the contended case and
-> asserts no deadlock; if that test cannot be written, the advisory-lock variant is not justified by
-> evidence and this ADR should be reopened rather than implemented on argument alone.
+The hazard is **not** a deadlock. A plain `SELECT` aggregate under `READ COMMITTED` never waits on
+another transaction: per the PostgreSQL manual it "sees only data committed before the query began;
+it never sees either uncommitted data or changes committed by concurrent transactions during the
+query's execution". A scanning read therefore cannot cycle with anything, and a lock-free aggregate
+cannot deadlock. An earlier draft of this ADR claimed it could; that was wrong.
 
-A naive per-goal aggregate is not an indexable query. It is a scan over `GOAL_POOL` entries, and under
-`READ COMMITTED` that scan must re-read rows whose posting sets commit while it runs, so it can wait
-on other transactions' locks. If two transactions each post new `GOAL_POOL` rows for different goals
-and their scans begin at opposite ends of the heap, each waits on the other's uncommitted row — a
-deadlock, and worse, one **created by the guard itself**.
+The real hazard is worse, because it is silent. A deferred constraint trigger evaluates at commit
+against the transaction's own snapshot, which **cannot see another in-flight transaction's posting**.
+Two writers posting to the same goal concurrently each evaluate a total that excludes the other's
+rows, both see a non-negative balance, and both commit. The result is a permanently negative
+`GOAL_POOL` — precisely the state `INV-LEDGER-003` forbids — reached without any error at all. The
+existing `ledger_entries_balanced` trigger has the same shape but is not exposed to it, because a
+single posting set is written by one transaction.
 
-This is not hypothetical: check the scan direction against the physical order. If a new entry is
-appended at the end of the heap and the scan begins at the start, a transaction holding an early row
-and waiting on a late one will cycle with its mirror image.
+Serialising the evaluation per goal removes the window. A transaction that holds the goal's advisory
+lock knows every earlier same-goal writer has committed, so its snapshot includes them; the next
+writer blocks until this one commits, then reads the up-to-date total. That is what the advisory lock
+buys, and it is not optional machinery — it is the mechanism, not belt-and-braces.
 
-The design must therefore be one of:
+The lock is `pg_advisory_xact_lock`, taken at the start of the trigger, released at commit. It must be
+**namespaced**: the codebase already uses advisory locks for OTP challenges
+(`OtpChallengeRepository`) and operator guards (`OperatorRepository`), so a bare hash of the goal id
+could collide across domains. A distinct literal prefix per use avoids that.
 
-- **(chosen)** the trigger reads with a snapshot that cannot block, and raises on a negative total.
-  A false negative at the instant of commit is acceptable because the invariant is re-checked on the
-  next posting to the same goal; a false positive (refusing a legitimate posting) is not, so the
-  check must not be fooled by uncommitted rows. Implementable as a `SECURITY DEFINER` function that
-  reads with `READ COMMITTED` but uses `FOR SHARE SKIP LOCKED`-style access, or by taking an
-  **advisory lock keyed on the goal id** first, which serializes only writers to the same goal and
-  eliminates the cross-goal cycle entirely.
-- **(rejected)** a plain aggregate scan. Deadlock-prone, and it would deadlock the very writers it
-  protects.
+One assumption this rests on, and which the implementation should assert rather than trust: **no
+posting set touches more than one goal's `GOAL_POOL`**. A transaction that acquired two goal locks
+could form a cycle with another doing the same in the opposite order. Today no set does, but the
+trigger should reject a set whose `GOAL_POOL` entries resolve to more than one goal, so the assumption
+cannot be broken silently.
 
-The advisory-lock variant is simpler to reason about and is the intended implementation: `pg_advisory_xact_lock`
-on a hash of the goal id, taken at the start of the trigger, gives a total order per goal and is
-released at commit. Cross-goal cycles cannot form because no transaction ever waits on a second goal.
+## Ambiguity must fail, not pass
+
+`coalesce` would silently do the wrong thing in two cases, and either would reintroduce the
+forgetful-writer class this ADR exists to close:
+
+- an entry that resolves to **no** goal — the guard would skip it entirely;
+- an entry that resolves to **more than one** goal — the guard would pick one and ignore the other.
+
+Both must **raise**, turning an unattributable posting into a failed transaction rather than a
+silently unguarded one. No current writer hits either case (verified: `contributions.goal_id` and
+`payouts.goal_id` are both `NOT NULL`, and no writer sets both linkage columns), but integration-test
+fixtures insert raw `ledger_entries` rows and some carry no goal attribution at all — those will need
+attention when the trigger lands.
+
+The derivation must also match the one the application already uses in
+`PayoutRepository.goalPoolBalance` (`c.goal_id = ? or p.goal_id = ?`). Two different definitions of
+"this goal's pool" would be worse than none, so the trigger and that query must agree, and a test
+should assert they do.
 
 ## Consequences
 
 **Good**
 
-- `INV-LEDGER-003` becomes structural rather than a property of application discipline. A future
-  writer that forgets the goal lock gets a failed transaction instead of a silent negative balance.
-- It closes the class T512 belongs to, not just the instance. T513's regression test becomes
-  defence-in-depth rather than the only thing standing between the code and an overdraw.
+- The **non-negative half** of `INV-LEDGER-003` becomes structural rather than a property of
+  application discipline. A future writer that forgets the goal lock gets a failed transaction
+  instead of a silent negative balance. (The other half — "payouts cannot exceed the settled
+  available balance" — is the ADR 0014 eligibility rule and stays application-enforced; this ADR
+  does not make it structural.)
+- It closes the class T512 belongs to, not just the instance. Once T513's regression test exists it
+  becomes defence-in-depth rather than the only thing standing between the code and an overdraw;
+  today neither the test nor the trigger is in place.
 - It matches how the other ledger invariants are enforced, so the ledger's guarantees are uniform.
 
 **Costs and risks**
@@ -110,11 +133,16 @@ released at commit. Cross-goal cycles cannot form because no transaction ever wa
   history, but a long-lived goal accumulates entries. On the current volumes this is microseconds;
   it is the reason for measuring before assuming.
 - **Advisory locks introduce a lock key space.** Two goals could hash to the same key and serialize
-  needlessly. Harmless (a rare wait), and reproducible only under load.
-- **The deadlock analysis is reasoned, not measured.** If the implementation's concurrency test cannot
-  reproduce a contended case, the advisory-lock variant is unjustified — fall back to the plain
-  aggregate and see whether the deadlock is real before adding machinery for it. Do not implement on
-  argument alone.
+  needlessly. Harmless (a rare wait), and reproducible only under load. The key must be namespaced
+  against the advisory locks already used for OTP challenges and operator guards.
+- **The concurrency window must be tested to be believed.** The commit-time snapshot race that
+  justifies the advisory lock cannot be shown by a single-threaded test. The implementation needs two
+  concurrent transactions posting to one goal that must not both commit; the existing integration
+  harness caps its pool at 2, which starves exactly that test (T513 records the same obstacle), so the
+  harness has to be lifted first.
+- **The aggregate cost must be measured, not assumed.** The partial index is proposed to keep it
+  bounded to one goal's history; if it still proves material on a long-lived goal, the `goal_id`
+  column becomes the better trade.
 - **A trigger is harder to change than code.** Once accepted it is a schema migration to alter, and a
   bug in it blocks all ledger writes. It needs its own tests against a real database, including the
   negative case, which means a test that inserts a deliberately unbalanced-by-goal set and asserts
@@ -128,6 +156,7 @@ released at commit. Cross-goal cycles cannot form because no transaction ever wa
 | --- | --- |
 | Keep relying on application locks (status quo) | Already failed once (T512); every new writer must remember, and a reviewer must notice. Article IV.1 says correctness is enforced by the database, not by locks. |
 | Store a `goal_pool_balance` column and constrain it `>= 0` | Violates `INV-LEDGER-006` (no stored balances) and adds a second source of truth to keep in sync. |
-| Add a `goal_id` column to `ledger_entries` and index it | Much better ergonomics and a trivially checkable constraint, but it is a schema change on the immutability-critical table and needs backfill for existing rows; the derived join is adequate. Worth revisiting if the aggregate ever becomes a performance problem. |
+| Add a `NOT NULL goal_id` column to `ledger_entries` and index it | The stronger option: it fixes the ergonomics **and** structurally removes the both/neither attribution ambiguity, at the cost of a schema change on the immutability-critical table plus a backfill. Worth serious consideration if the aggregate proves expensive, or if attribution ambiguity turns out to be a real risk rather than a theoretical one. |
 | Enforce in the application only, with a shared helper every writer must call | Centralises the logic but remains forgettable; the failing writer is the one that doesn't call the helper. |
-| Deferred trigger with a plain aggregate scan | Deadlock-prone, as analysed above. |
+| Deferred trigger with a lock-free aggregate | Silently allows a permanent negative pool: two same-goal writers each evaluate against a snapshot excluding the other, and both commit. It is only safe for writers that already hold the application goal lock — which is exactly the class of writer this ADR exists to catch. |
+| Enforce at `SERIALIZABLE` isolation instead | Would prevent the anomaly without application awareness, but imposes retry logic across the whole application and turns every write path into a potential serialization failure. Far larger blast radius than one advisory lock. |
