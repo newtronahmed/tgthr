@@ -93,8 +93,13 @@ class RefundGoalLockIT extends ApiIntegrationTest {
                   + "transaction held that row, so it can post against a stale goal pool")
           .isFalse();
 
-      // A cancelled future would also "not finish", so rule that out before accepting the result.
-      assertThat(completing.isCancelled()).isFalse();
+      // Probe from the main thread while both transactions are still open. This needs a third
+      // connection, which is exactly what the harness could not supply before T515 — and it
+      // strengthens the assertion, because it shows the refund is genuinely still pending rather
+      // than merely slow.
+      assertThat(refundState(refundId))
+          .as("the completion is blocked on the lock, so the refund has not advanced")
+          .isEqualTo("PROVIDER_PENDING");
 
       release.countDown();
       completing.get(30, TimeUnit.SECONDS);
@@ -160,7 +165,7 @@ class RefundGoalLockIT extends ApiIntegrationTest {
         """,
         id,
         "refund.goal.lock",
-        "{noop}".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+        "{noop}",
         Base32.encode(randomBytes()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     return id;
   }

@@ -211,7 +211,9 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `RefundGoalLockIT` holds the goal row in one transaction and starts `RefundCompletionService.process`
   on another; if the completion honours the lock it cannot reach `SUCCEEDED` while the row is held.
   Verified red then green: removing `goals.lockById` from `succeed` fails it, restoring it passes, and
-  the reversal set is asserted to post afterwards so a silent no-op cannot pass either. Two earlier
+  the reversal set is asserted to post afterwards so a silent no-op cannot pass either. While the lock
+  is held it also probes the refund state from the main thread — that read needs a third connection,
+  which is what T515 made possible — so a merely-slow completion cannot masquerade as a blocked one. Two earlier
   attempts failed and were discarded — see T515 for why they could not go red.
 
 - [ ] T503 Add the missing `RefundConfigIT` claimed by T402. Assert the shipped defaults for
