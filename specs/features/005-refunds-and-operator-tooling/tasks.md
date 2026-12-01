@@ -191,7 +191,8 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
   rolls back), so this is observability.
 
-- [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. The
+- [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **ADR 0021
+  drafted (Proposed, 2026-12-01), awaiting the owner's decision before implementation.** The
   balance trigger (`assert_posting_set_balanced`) enforces only per-set zero-sum and single currency,
   so today the only thing preventing an overdraw is lock ordering — a property of application code,
   which the next writer can forget. A deferred constraint trigger evaluating the affected goal's
