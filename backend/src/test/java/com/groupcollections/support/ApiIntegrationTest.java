@@ -71,8 +71,10 @@ public abstract class ApiIntegrationTest {
     registry.add("collections.rate-limit.enabled", () -> "false");
     registry.add("collections.identity.otp-resend-seconds", () -> "1");
     registry.add("collections.web.origin", () -> "http://localhost:3000");
-    registry.add("spring.datasource.hikari.maximum-pool-size", () -> "2");
-    registry.add("spring.datasource.hikari.minimum-idle", () -> "0");
+    // The Hikari pool size is deliberately NOT registered here. A @DynamicPropertySource outranks
+    // @TestPropertySource, so registering it here made it impossible to override: a test needing
+    // concurrent transactions would set 4 and silently keep 2. Verified, not assumed. It now lives
+    // in src/test/resources/application.properties, where a subclass can raise it.
   }
 
   @Autowired protected TestRestTemplate rest;

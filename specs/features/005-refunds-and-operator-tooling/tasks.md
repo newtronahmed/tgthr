@@ -142,6 +142,7 @@ Criteria: AC-REFUND-009, AC-REFUND-010, AC-OPS-007, AC-OPS-008
   reference and the 409 conflict signal. Adapter sends `tgthr-refund-<refund id>` and verifies via
   `GET /refund?reference=`; V19 persists it as `refunds.client_reference` in the same insert.
   Duplicate submit is `400 transaction_reversed`, not 409.
+
 - [x] T501 Gate new refund requests separately from read/verify/completion so disabling
   `REFUNDS_ENABLED` does not unregister the verification job or strand pending refunds.
 
@@ -184,8 +185,16 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   request. The refund row lock is taken in `process`, not `succeed`.
   **Fix landed 2026-11-30:** `succeed` takes `goals.lockById(refund.goalId())` as its first
   statement, before the contribution row, with the ordering rationale recorded in code. **The
-  concurrency regression test is still outstanding** — see T513. This task stays open until it
-  exists; the lock is verified by reading and review only, not by a test that can go red.
+  concurrency regression test now exists (T513). Closes when that test is merged.
+- [x] T515 Make the integration harness able to support a concurrency test. **Done 2026-12-01.** The
+  Hikari pool size was registered in `ApiIntegrationTest.partnerProperties` as a
+  `@DynamicPropertySource`, which outranks `@TestPropertySource`, so a test asking for 4 silently kept
+  2 — confirmed by reading the resolved property back, not assumed. Two attempts to override it from
+  the subclass failed (a test property source loses to a dynamic one; a static method reference binds
+  before the subclass loads). The default now lives in `src/test/resources/application.properties`
+  (`spring.datasource.hikari.maximum-pool-size=2`, `minimum-idle=0`), where a subclass can raise it.
+  `ConcurrencyHarnessIT` pins the capability: it needs two open transactions plus a free probe
+  connection, and it fails at 2 (19.8s waiting for a connection) while passing at 4.
 - [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
   `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
   bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
@@ -198,15 +207,14 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `GOAL_POOL` total at commit would make the invariant structural, in the same spirit as the existing
   balance trigger, and would remove the reliance on every writer taking the right lock in the right
   order. Needs an ADR (it adds a constraint to the ledger tables). **Proposed by review of T512.**
-- [ ] T513 Write the concurrency regression test for T512's goal lock. An attempt was made and
-  discarded: it called `RefundCompletionService.process` directly while holding the goal row in a
-  second transaction, but the holder's latch released early and the completion never contended, so it
-  proved nothing. A test that cannot go red is worse than none. Needs a harness-level solution — the
-  shared `ApiIntegrationTest` caps the Hikari pool at 2, which starves the third connection such a
-  test needs, and context/provider stubbing made the HTTP path unusable too. Until this exists,
-  `succeed`'s lock is verified by review alone.
-
-## Close-out (2026-11-27)
+- [x] T513 Write the concurrency regression test for T512's goal lock. **Done 2026-12-01.**
+  `RefundGoalLockIT` holds the goal row in one transaction and starts `RefundCompletionService.process`
+  on another; if the completion honours the lock it cannot reach `SUCCEEDED` while the row is held.
+  Verified red then green: removing `goals.lockById` from `succeed` fails it, restoring it passes, and
+  the reversal set is asserted to post afterwards so a silent no-op cannot pass either. While the lock
+  is held it also probes the refund state from the main thread — that read needs a third connection,
+  which is what T515 made possible — so a merely-slow completion cannot masquerade as a blocked one. Two earlier
+  attempts failed and were discarded — see T515 for why they could not go red.
 
 - [ ] T503 Add the missing `RefundConfigIT` claimed by T402. Assert the shipped defaults for
   `collections.refunds.enabled`, `provider`, `partner-retains-processing-fee`,
