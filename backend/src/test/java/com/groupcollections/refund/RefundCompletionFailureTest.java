@@ -1,6 +1,6 @@
 package com.groupcollections.refund;
 
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -39,6 +39,7 @@ class RefundCompletionFailureTest {
   private final RefundCompletionService completion = mock(RefundCompletionService.class);
   private final RefundProvider provider = mock(RefundProvider.class);
   private final AlertPublisher alerts = mock(AlertPublisher.class);
+  private final OperatorRepository operators = mock(OperatorRepository.class);
 
   private final RefundService service =
       new RefundService(
@@ -46,7 +47,7 @@ class RefundCompletionFailureTest {
           mock(ContributionRepository.class),
           mock(GoalRepository.class),
           mock(PayoutRepository.class),
-          mock(OperatorRepository.class),
+          operators,
           provider,
           completion,
           alerts,
@@ -118,8 +119,24 @@ class RefundCompletionFailureTest {
     // The operator gets a typed problem carrying a code, not an unhandled IllegalStateException
     // that
     // surfaces as an opaque 500 and tells them nothing about whether the money moved.
-    assertThatThrownBy(() -> service.verify(actor(), refund.id(), "operator verify"))
-        .isInstanceOf(RefundException.class);
+    Throwable thrown =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            RefundException.class, () -> service.verify(actor(), refund.id(), "operator verify"));
+    RefundException failure = (RefundException) thrown;
+    assertThat(failure.status()).isEqualTo(500);
+    assertThat(failure.code()).isEqualTo("REFUND_COMPLETION_FAILED");
+
+    // The attempt must be audited even though it failed: the provider call happened.
+    verify(operators)
+        .recordAction(
+            any(),
+            org.mockito.ArgumentMatchers.eq("REFUND_VERIFY_FAILED"),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
 
     verify(alerts)
         .publish(

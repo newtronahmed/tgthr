@@ -2,6 +2,7 @@ package com.groupcollections.refund;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -95,6 +96,29 @@ class RefundVerificationJobResilienceTest {
 
     verify(alerts, never())
         .publish(argThat(alert -> alert.type() == Alert.AlertType.REFUND_COMPLETION_FAILED));
+  }
+
+  @Test
+  void aRefundWhoseCompletionKeepsFailingStillReachesExhaustionEscalation() {
+    Refund only = refund();
+    when(refunds.findDueForVerification(any(), any(Integer.class)))
+        .thenReturn(List.of(new RefundRepository.RefundVerificationCandidate(only.id(), 23)));
+    when(refunds.claimVerification(any(), any(Integer.class), any(), any())).thenReturn(1);
+    when(refunds.findById(only.id())).thenReturn(Optional.of(only));
+    when(provider.verify(any())).thenReturn(RefundProvider.RefundResult.success("ref"));
+    when(refunds.markVerificationExhausted(any(), any())).thenReturn(1);
+    doThrow(new IllegalStateException("ledger keeps refusing"))
+        .when(completion)
+        .process(any(), any());
+
+    job.run();
+
+    // The rollback leaves it PROVIDER_PENDING with the attempt counted, so exhaustion is the
+    // correct
+    // escalation — and it must not be skipped just because the completion threw.
+    verify(refunds).markVerificationExhausted(eq(only.id()), any());
+    verify(alerts)
+        .publish(argThat(alert -> alert.type() == Alert.AlertType.REFUND_VERIFICATION_EXHAUSTED));
   }
 
   private static Refund refund() {

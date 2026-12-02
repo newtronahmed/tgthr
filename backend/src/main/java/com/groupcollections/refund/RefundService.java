@@ -214,6 +214,18 @@ public class RefundService {
       throw RefundException.notPending();
     }
     if (!applyResult(refundId, refund, result)) {
+      // Record the attempt before raising: the provider call happened and its result was discarded,
+      // and spec rule 9 requires every provider result to be auditable. Without this the operator's
+      // verify leaves no trace of having run.
+      operators.recordAction(
+          actor.id(),
+          "REFUND_VERIFY_FAILED",
+          "REFUND",
+          refundId,
+          cleanReason,
+          refund.state().name(),
+          result.status().name(),
+          Instant.now(clock));
       // The operator asked for this; tell them it failed rather than returning a refund view that
       // implies the result was applied.
       throw RefundException.completionFailed();
@@ -286,6 +298,7 @@ public class RefundService {
           refund.id(),
           refund.contributionId(),
           failure);
+      meters.counter("refunds.completion.failed", "source", "request").increment();
       alerts.publish(
           new Alert(
               Alert.AlertType.REFUND_COMPLETION_FAILED,
