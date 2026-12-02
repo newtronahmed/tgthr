@@ -628,6 +628,7 @@ paths:
       tags: [Operator]
       operationId: verifyRefund
       summary: Ask the provider for a provider-pending refund's result
+      description: Returns 500 `REFUND_COMPLETION_FAILED` when the provider result cannot be applied. The completion transaction rolls back, so the refund keeps its previous state and no ledger rows post; the provider may still have moved the money, so an alert is raised and the refund stays verifiable.
       security:
         - operatorSession: []
       parameters:
@@ -659,6 +660,8 @@ paths:
         '409':
           $ref: '#/components/responses/Problem'
         '422':
+          $ref: '#/components/responses/Problem'
+        '500':
           $ref: '#/components/responses/Problem'
   /operator/reconciliation/pending:
     get:

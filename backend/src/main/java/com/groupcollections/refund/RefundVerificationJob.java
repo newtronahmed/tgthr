@@ -94,7 +94,24 @@ public class RefundVerificationJob {
           "attempt=" + attempt + " outcome=" + outcome(result),
           now);
       meters.counter("refunds.verification.attempt", "result", result.status().name()).increment();
-      completion.process(refund.id(), result);
+      // Guarded so one refund that cannot be applied does not abandon the rest of the batch: the
+      // remaining due refunds would otherwise be skipped until the next scan, and the exhaustion
+      // bookkeeping below would never run for this one.
+      try {
+        completion.process(refund.id(), result);
+      } catch (RuntimeException failure) {
+        log.error(
+            "event=refund_completion_failed refundId={} contributionId={} source=verification_job",
+            refund.id(),
+            refund.contributionId(),
+            failure);
+        alerts.publish(
+            new Alert(
+                Alert.AlertType.REFUND_COMPLETION_FAILED,
+                refund.id().toString(),
+                "provider result could not be applied"));
+        continue;
+      }
 
       Refund after = refunds.findById(refund.id()).orElse(null);
       if (after != null

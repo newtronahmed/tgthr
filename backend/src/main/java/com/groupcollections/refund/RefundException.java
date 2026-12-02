@@ -78,6 +78,20 @@ public final class RefundException extends RuntimeException {
         "Only a provider-pending refund can be verified");
   }
 
+  /**
+   * The provider result could not be applied. The completion transaction rolled back, so nothing
+   * posted and the refund keeps its previous state; the provider may still have moved the money,
+   * which is why this is a 500-class condition rather than a client error and why the caller raises
+   * an alert.
+   */
+  public static RefundException completionFailed() {
+    return new RefundException(
+        500,
+        "REFUND_COMPLETION_FAILED",
+        "Refund completion failed",
+        "The provider result could not be applied; the refund state is unchanged and an alert was raised");
+  }
+
   public static RefundException invalid(String detail) {
     return new RefundException(422, "INVALID_REFUND", "Invalid refund", detail);
   }

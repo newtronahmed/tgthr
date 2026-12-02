@@ -213,7 +213,11 @@ public class RefundService {
     } else {
       throw RefundException.notPending();
     }
-    completion.process(refundId, result);
+    if (!applyResult(refundId, refund, result)) {
+      // The operator asked for this; tell them it failed rather than returning a refund view that
+      // implies the result was applied.
+      throw RefundException.completionFailed();
+    }
     rearmExhaustedVerification(refundId, result);
     operators.recordAction(
         actor.id(),
@@ -260,9 +264,22 @@ public class RefundService {
     if (refunds.markProviderRequested(refund.id(), Instant.now(clock)) == 0) {
       return;
     }
-    RefundProvider.RefundResult result = submitSafely(refund);
+    applyResult(refund.id(), refund, submitSafely(refund));
+  }
+
+  /**
+   * Applies a provider result, alerting on a failure inside the completion transaction.
+   *
+   * <p>The transaction rolls back, so the money stays consistent — but an operator who verifies and
+   * sees a bare 500 cannot tell whether the refund posted. Both call sites go through here so they
+   * cannot drift; previously only the after-commit path was guarded.
+   *
+   * @return true when the result was applied, false when it failed (already alerted)
+   */
+  private boolean applyResult(UUID refundId, Refund refund, RefundProvider.RefundResult result) {
     try {
-      completion.process(refund.id(), result);
+      completion.process(refundId, result);
+      return true;
     } catch (RuntimeException failure) {
       log.error(
           "event=refund_completion_failed refundId={} contributionId={}",
@@ -274,6 +291,7 @@ public class RefundService {
               Alert.AlertType.REFUND_COMPLETION_FAILED,
               refund.id().toString(),
               "provider result could not be applied"));
+      return false;
     }
   }
 
