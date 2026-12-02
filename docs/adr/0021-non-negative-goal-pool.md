@@ -1,6 +1,6 @@
 # ADR 0021: A negative goal pool is unrepresentable in the database
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 - Deciders: repository owner (CODEOWNER `ledger/`, `payments/`)
 - Constitution articles touched: Article I.1 (money movements are ledger entries), Article I.2

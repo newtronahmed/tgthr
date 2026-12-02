@@ -201,7 +201,10 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   rolls back), so this is observability.
 
 - [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **ADR 0021
-  is Proposed and awaiting the owner's decision; implementation is blocked on accepting it.**
+  was accepted 2026-12-02, so this is now implementable.** The trigger needs a two-transaction
+  concurrency test, which T515's harness work makes possible — including the advisory-lock behaviour
+  ADR 0021 depends on, which was reasoned rather than measured and must be checked against a real
+  database before the design is trusted.
   `assert_posting_set_balanced` enforces only per-set zero-sum and single currency, so today the only
   thing preventing an overdraw is lock ordering — a property of application code, which the next
   writer can forget. A deferred constraint trigger evaluating the affected goal's `GOAL_POOL` total at
