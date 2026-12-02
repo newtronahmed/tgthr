@@ -152,9 +152,10 @@ slice persists it, so reconciliation does not depend on that derivation staying 
 
 ## Review: refund posting path — CODEOWNER sign-off (T494)
 
-- Date: 2026-11-30
-- Range: `main` as of `82bfe46`, covering the posting path introduced in PR #38 and changed since by
-  #51 (`PaystackRefundProvider`, V19) and #53 (verification window)
+- Date: 2026-11-30, refreshed against `main` on 2026-12-02
+- Range: `main` as of `0df2e22`, covering the posting path introduced in PR #38 and changed since by
+  #51 (T500 client reference, V19), #53 (verification window), #61 (T512 goal lock), #63 (T513
+  regression test, T515 harness) and #64 (T511 completion-failure handling)
 - Reviewer: **repository owner (`@newtronahmed`), CODEOWNER of `ledger/` and `payments/`** — this
   section is the sign-off record; the assessment below is **not** a substitute for the owner's
   reading
@@ -162,7 +163,12 @@ slice persists it, so reconciliation does not depend on that derivation staying 
   The review found two defects this draft initially missed (the missing failure alert and the
   overstated `LOSS_ALLOCATION` coverage) and one factual error (the balance trigger's migration); all
   three are corrected below.
-- Verdict: pending the owner's — see "Sign-off" at the end
+- **Independence: none.** The owner is the only CODEOWNER and also authored every refund PR, so this is
+  a self-review by the organisation that wrote the code, not an independent second opinion. The owner
+  has stated that a second reviewer may not be available and accepts that limitation explicitly. The
+  constitution's requirement is that AI review never *replaces* the CODEOWNER review; it does not
+  require the CODEOWNER to be a different person, and this record does not claim otherwise.
+- Verdict: **pass with follow-ups** (owner's, 2026-12-02)
 
 ### Scope of this review
 
@@ -253,19 +259,29 @@ refund path only.
 
 ### Sign-off
 
-T494 asks for a *fresh CODEOWNER review of the refund posting*. The verdict line above is left for
-`@newtronahmed` to set. On the evidence above I would recommend **pass with follow-ups**, with:
+Owner's verdict, recorded 2026-12-02: **pass with follow-ups**.
 
-- ~~the missing failure alert (T508)~~ — **fixed 2026-11-30**, with a test that fails without it;
-- ~~the `LOSS_ALLOCATION`-absent test (T509)~~ — **fixed 2026-11-30**; `RefundDisableIT` asserts it,
-  and the assertion fails if the flag is flipped;
-- ~~the `GOAL_POOL` overdraw decision~~ — **resolved 2026-11-30 (T510)** by amending the spec (rule 12);
-- **T512: take the goal row lock when a refund completion posts its `REVERSAL`.** Found by review of
-  the T510 amendment. The overdraw is reachable under concurrency and nothing in the database stops
-  it. This blocks `REFUND_PROVIDER=paystack` alongside T494.
-- T502 accepted as the known limitation on the loss branch;
-- acknowledging that this review is by the repository's only CODEOWNER, so it is not an independent
-  second opinion.
+Every blocker raised during this review is closed, with the code and the test that proves it both on
+`main`:
 
-To record the verdict, change the `Verdict:` line in the header of this section and the T494 line in
-`specs/features/005-refunds-and-operator-tooling/tasks.md`, and note the date.
+| Raised | State on `main` |
+| --- | --- |
+| No alert on a definitive provider failure (T508) | Fixed; `REFUND_FAILED` published, and `providerFailureReleasesTheReservationWithoutPosting` asserts it. |
+| `LOSS_ALLOCATION` branch untested (T509) | Fixed; `RefundDisableIT` asserts its absence at `partner-retains-processing-fee=false`. |
+| Failure-table row claimed an overdraw guard that did not exist (T510) | Resolved by spec rule 12; no posting-time check, for the reason recorded there. |
+| Overdraw reachable under concurrency (T512) | Fixed; `succeed` takes the goal row lock first, and `RefundGoalLockIT` fails when it is removed (T513). |
+| Completion failure leaked at two of three call sites (T511) | Fixed; one `applyResult` helper, `500 REFUND_COMPLETION_FAILED`, per-refund job handling, exhaustion still escalates. |
+| No database backstop for a negative pool (T514) | ADR 0021 accepted 2026-12-02; implementation outstanding. |
+
+Follow-ups accepted with the verdict, none blocking provider enablement:
+
+- **T502** — the fee-loss branch is chosen by `collections.refunds.partner-retains-processing-fee`, a
+  static flag, because Paystack exposes no field reporting whether `F` is returned. The flag is correct
+  for the measured behaviour; if Paystack changes it, the ledger would keep booking a loss the partner
+  did not incur and nothing would detect it. Accepted as the best available with this provider.
+- **T514** — the database backstop is designed and accepted but not built, so the invariant still rests
+  on application lock discipline until it lands.
+- **T513's harness dependency** — the concurrency test needs a third connection, which T515 provided
+  per context; any future test of that shape must raise the pool the same way.
+
+Not claimed by this sign-off: independent review. See the header.
