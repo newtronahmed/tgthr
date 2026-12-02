@@ -195,10 +195,16 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   (`spring.datasource.hikari.maximum-pool-size=2`, `minimum-idle=0`), where a subclass can raise it.
   `ConcurrencyHarnessIT` pins the capability: it needs two open transactions plus a free probe
   connection, and it fails at 2 (19.8s waiting for a connection) while passing at 4.
-- [ ] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
-  `callProvider` wraps it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaks a
-  bare 500 and a job failure aborts the batch loop. State and money stay consistent (the transaction
-  rolls back), so this is observability.
+- [x] T511 Guard `completion.process` at the operator verify and scheduled-job call sites. Only
+  `callProvider` wrapped it in a try/catch with `REFUND_COMPLETION_FAILED`; an operator verify leaked a
+  bare 500 with no alert. **Done 2026-12-01:** both refund call sites now go through one
+  `applyResult` helper that publishes the alert and reports failure, and the operator path raises the
+  new `RefundException.completionFailed()` (`500 REFUND_COMPLETION_FAILED`) so the operator learns the
+  result was not applied instead of seeing an opaque error. The scheduled job loops over due refunds,
+  so a single failure used to throw out of `run()` and skip the whole rest of the batch — it now
+  catches, alerts with `source=verification_job`, and continues to the next refund.
+  `RefundCompletionFailureTest` and `RefundVerificationJobResilienceTest` pin both paths, and each
+  fails when its guard is removed.
 
 - [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **ADR 0021
   was accepted 2026-12-02, so this is now implementable.** The trigger needs a two-transaction

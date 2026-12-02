@@ -33,7 +33,7 @@ the short names.
 | `REFUND_PROVIDER_PENDING` | `refunds.provider_pending{reason}` | Provider outcome unknown; reservation held; alert is published once on entry |
 | `REFUND_VERIFICATION_EXHAUSTED` | `refunds.verification.exhausted` | Automatic checks exhausted; reservation held; manual verify required |
 | `REFUND_FAILED` | `refunds.failed` | Provider definitively rejected the refund; reservation released, no ledger, retry with a new key if appropriate |
-| `REFUND_COMPLETION_FAILED` | `refunds.success_not_confirmed` / provider-result apply failure | Provider may have succeeded but the ledger could not be applied |
+| `REFUND_COMPLETION_FAILED` | `refunds.success_not_confirmed` / provider-result apply failure | Provider may have succeeded but the ledger could not be applied. An operator verify returns `500 REFUND_COMPLETION_FAILED` and leaves the refund in its previous state, so it can be verified again once the cause is fixed |
 | `RECONCILIATION_REQUIRED` | `contributions.suspense` | A payment arrived for a closed/frozen goal and is parked in `SUSPENSE` |
 | — | `refunds.requested`, `refunds.succeeded`, `refunds.failed`, `refunds.verified` | Refund lifecycle |
 | — | `refunds.verification.attempt{result}` | Each automatic provider check |

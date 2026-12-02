@@ -94,7 +94,26 @@ public class RefundVerificationJob {
           "attempt=" + attempt + " outcome=" + outcome(result),
           now);
       meters.counter("refunds.verification.attempt", "result", result.status().name()).increment();
-      completion.process(refund.id(), result);
+      // Guarded so one refund that cannot be applied does not abandon the rest of the batch.
+      // Deliberately no `continue`: the exhaustion block below is the right escalation for a refund
+      // whose completion keeps failing, and the rollback leaves it PROVIDER_PENDING so that block
+      // can
+      // still fire.
+      try {
+        completion.process(refund.id(), result);
+      } catch (RuntimeException failure) {
+        log.error(
+            "event=refund_completion_failed refundId={} contributionId={} source=verification_job",
+            refund.id(),
+            refund.contributionId(),
+            failure);
+        meters.counter("refunds.completion.failed", "source", "verification_job").increment();
+        alerts.publish(
+            new Alert(
+                Alert.AlertType.REFUND_COMPLETION_FAILED,
+                refund.id().toString(),
+                "provider result could not be applied"));
+      }
 
       Refund after = refunds.findById(refund.id()).orElse(null);
       if (after != null
