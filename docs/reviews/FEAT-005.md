@@ -271,7 +271,7 @@ Every blocker raised during this review is closed, with the code and the test th
 | Failure-table row claimed an overdraw guard that did not exist (T510) | Resolved by spec rule 12; no posting-time check, for the reason recorded there. |
 | Overdraw reachable under concurrency (T512) | Fixed; `succeed` takes the goal row lock first, and `RefundGoalLockIT` fails when it is removed (T513). |
 | Completion failure leaked at two of three call sites (T511) | Fixed; one `applyResult` helper, `500 REFUND_COMPLETION_FAILED`, per-refund job handling, exhaustion still escalates. |
-| No database backstop for a negative pool (T514) | ADR 0021 accepted 2026-12-02; implementation outstanding. |
+| No database backstop for a negative pool (T514) | Implemented in PR #67: `V20__goal_pool_non_negative`; see the T514 review below. Residual limitation is T516. |
 
 Follow-ups accepted with the verdict, none blocking provider enablement:
 
@@ -280,8 +280,56 @@ Follow-ups accepted with the verdict, none blocking provider enablement:
   for the measured behaviour; if Paystack changes it, the ledger would keep booking a loss the partner
   did not incur and nothing would detect it. Accepted as the best available with this provider.
 - **T514** — the database backstop is designed and accepted but not built, so the invariant still rests
-  on application lock discipline until it lands.
+  on application lock discipline until it lands. *Implemented after this sign-off, in PR #67.*
 - **T513's harness dependency** — the concurrency test needs a third connection, which T515 provided
   per context; any future test of that shape must raise the pool the same way.
 
 Not claimed by this sign-off: independent review. See the header.
+
+To record the verdict, change the `Verdict:` line in the header of this section and the T494 line in
+`specs/features/005-refunds-and-operator-tooling/tasks.md`, and note the date.
+
+## Review: T514 goal-pool guard (`V20__goal_pool_non_negative`)
+
+- Date: 2026-12-05
+- Range: `main..feat/005-t514-goal-pool-guard`
+- Reviewer: fresh-context subagent (read-only), per `CLAUDE.md` rule 4
+- Verdict: pass with follow-ups
+
+### Verdict rationale
+
+The reviewer attempted to construct a wrong-money path through the trigger and could not. Seven attack
+points held: `UNION` (not `UNION ALL`) is correct for same-goal double linkage and still raises when
+the two linkage columns point at different goals; the aggregate is token-identical to
+`PayoutRepository.goalPoolBalance`; the advisory-lock namespace cannot textually collide with the OTP
+or operator keys; deferred per-row firing still sees both rows of a posting set at commit; no writer
+sets a non-default isolation level on a ledger-write path; the advisory lock is only taken at commit,
+so it cannot cycle with a row lock; and the `LedgerPostingIT` fixture is per-test so its lazily
+created contribution cannot outlive a rollback.
+
+### Findings and disposition
+
+| Severity | Finding | Disposition |
+| --- | --- | --- |
+| Should-fix | ADR 0021 requires a posting set touching more than one goal to be rejected; the first cut was `FOR EACH ROW` and never inspected the set, so a future multi-goal set would pass silently and could deadlock. | **Fixed.** The trigger now raises when any other `GOAL_POOL` row in the posting set resolves to a different goal. Mutation-verified: disabling only that clause fails `aPostingSetTouchingTwoGoalsIsRejected` and nothing else. |
+| Should-fix | The `goal_count = 2` ambiguity branch had no test. | **Fixed.** `aPostingSetTouchingTwoGoalsIsRejected`. |
+| Should-fix | ADR asks for a test that the trigger's total equals `goalPoolBalance`; none existed, and the aggregate SQL is duplicated in two places. | **Fixed.** `theGuardAgreesWithTheReadModelForTheSameGoal` asserts `PayoutRepository.goalPoolBalance(goalId)` equals the guarded balance. |
+| Should-fix | V20 is forward-only: a database that already holds a negative pool applies cleanly, and on such a goal every later `GOAL_POOL` posting raises — including a corrective credit smaller than the deficit — which blocks the "corrections are new entries" repair rule. | **Accepted as T516**, a pre-deploy gate. No production database is known to hold a negative pool; this is not a confirmed incident. |
+| Note | The comment claiming the `or` would "double-count an entry carrying both linkage columns" was wrong: PK joins produce one row, so it counts once. The real hazard is misattribution between two goals. | **Fixed.** Reworded in V20. |
+| Note | "The application uses the default isolation level" was false as written: `PublicGoalService` is `@Transactional(readOnly = true, isolation = REPEATABLE_READ)`. | **Fixed.** Reworded to "no transaction that writes ledger entries sets a non-default isolation level", which is what the argument actually needs. |
+| Note | The partial index comment claimed it bounds the aggregate to one goal's history; in reality the scan is GOAL_POOL rows across all goals. | **Fixed.** Reworded, with the ADR's `goal_id` alternative noted. |
+| Note | Neither new test carries `@Criterion`, so the guard's tests are not linked to `INV-LEDGER-003`. | **Accepted.** Traceability already passes via `PayoutRequestIT`; adding the tag would be hygiene. |
+| Note | Appending evidence to an accepted ADR's Consequences section — does it violate "do not edit an accepted ADR's decision"? | **Accepted as compliant**: additive-only, Decision untouched. |
+
+### Verification
+
+- `./gradlew test --tests 'com.groupcollections.ledger.*'` — green after the fixes (6 `GoalPoolGuardIT` tests, 2 race-probe tests).
+- Mutation 1: neutering only `balance < 0` turns both `GoalPoolCommitRaceProbeIT` tests and `aGoalPoolDebitThatOverdrawsItsGoalIsRejected` red.
+- Mutation 2: neutering only the multi-goal clause turns `aPostingSetTouchingTwoGoalsIsRejected` red.
+- `check_traceability.py` — 112 defined / 108 active / 4 pending / 0 missing.
+
+### Unverified by the reviewer
+
+- Did not independently run the suite, the mutation runs or traceability; relied on reported results.
+- No database access, so the absence of a live negative pool is unconfirmed — hence T516 is framed as a pre-deploy gate.
+- The planner's actual index choice was reasoned from query shape, not `EXPLAIN`.

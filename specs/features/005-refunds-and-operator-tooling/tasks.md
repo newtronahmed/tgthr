@@ -192,8 +192,18 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   **Fix landed 2026-11-30:** `succeed` takes `goals.lockById(refund.goalId())` as its first
   statement, before the contribution row, with the ordering rationale recorded in code. **The
   concurrency regression test now exists (T513). Closes when that test is merged.
-- [x] T515 Make the integration harness able to support a concurrency test. **Done 2026-12-01.** The
-  Hikari pool size was registered in `ApiIntegrationTest.partnerProperties` as a
+- [ ] T516 Repair or alert on a pre-existing negative `GOAL_POOL` before V20 meets live data.
+  **Review finding, 2026-12-05.** `ledger_entries_goal_pool_non_negative` is a constraint trigger,
+  so it validates new `INSERT`s only: V20 applies cleanly to a database that already holds a negative
+  per-goal pool, and the T512-class bug that produced `-1000` in `GoalPoolCommitRaceProbeIT` was
+  reachable, so the risk is real rather than theoretical. Worse, on such a goal *every* later
+  `GOAL_POOL` posting raises, including a corrective credit smaller than the deficit, which blocks
+  CLAUDE.md's "corrections are new entries" repair path — only a credit that clears the whole deficit
+  passes. Needs: a pre-deploy query that alerts on any negative per-goal pool, and a documented repair
+  path (a repair migration, or a whitelisted corrective posting that the trigger tolerates). No
+  production database has been found to hold a negative pool; this is a pre-deploy gate, not a
+  confirmed incident.
+- [x] T515 Make the integration harness able to support a concurrency test. **Done 2026-12-01.** The  Hikari pool size was registered in `ApiIntegrationTest.partnerProperties` as a
   `@DynamicPropertySource`, which outranks `@TestPropertySource`, so a test asking for 4 silently kept
   2 — confirmed by reading the resolved property back, not assumed. Two attempts to override it from
   the subclass failed (a test property source loses to a dynamic one; a static method reference binds
@@ -212,17 +222,27 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `RefundCompletionFailureTest` and `RefundVerificationJobResilienceTest` pin both paths, and each
   fails when its guard is removed.
 
-- [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **ADR 0021
-  was accepted 2026-12-02, so this is now implementable.** The trigger needs a two-transaction
-  concurrency test, which T515's harness work makes possible — including the advisory-lock behaviour
-  ADR 0021 depends on, which was reasoned rather than measured and must be checked against a real
-  database before the design is trusted.
-  `assert_posting_set_balanced` enforces only per-set zero-sum and single currency, so today the only
-  thing preventing an overdraw is lock ordering — a property of application code, which the next
-  writer can forget. A deferred constraint trigger evaluating the affected goal's `GOAL_POOL` total at
-  commit would make the invariant structural, in the same spirit as the existing balance trigger.
-  Implementation also needs a two-transaction concurrency test, which T515's harness work now makes
-  possible.
+- [x] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **Done
+  2026-12-05.** `V20__goal_pool_non_negative.sql` adds `ledger_entries_goal_pool_non_negative`, a
+  `DEFERRABLE INITIALLY DEFERRED` constraint trigger that attributes the new row to exactly one goal,
+  takes `pg_advisory_xact_lock(hashtext('goal-pool:' || goal))`, recomputes that goal's `GOAL_POOL`
+  total from all entries, and raises when it would go negative. Attribution ambiguity **fails**
+  rather than passing (ADR 0021's "ambiguity must fail" rule): an entry resolving to zero or more than
+  one goal raises, so no `COALESCE` can silently skip the guard. A posting set whose `GOAL_POOL` rows
+  resolve to two different goals is also refused, which is the assumption ADR 0021 says the trigger
+  must enforce rather than trust; disabling only that clause fails
+  `GoalPoolGuardIT.aPostingSetTouchingTwoGoalsIsRejected` and nothing else.
+  The advisory lock is justified by measurement, not argument. Before the trigger,
+  `GoalPoolCommitRaceProbeIT` showed both concurrent debits committing and `GOAL_POOL` settling at
+  `-1000` on four consecutive runs; with it, exactly one commits and the pool stays at `0`.
+  Verified by mutation: neutering only the `balance < 0` raise turns `GoalPoolCommitRaceProbeIT`'s two
+  tests and `GoalPoolGuardIT.aGoalPoolDebitThatOverdrawsItsGoalIsRejected` red, so the tests depend on
+  the check rather than on the trigger merely existing. `GoalPoolGuardIT` also pins the
+  no-linkage raise, the exact-balance boundary, the two-goal posting set refusal and that `SUSPENSE`
+  is untouched.
+  `LedgerPostingIT.insertBalanced` now hangs its `GOAL_POOL` entries off a seeded contribution, as
+  ADR 0021 predicted, and `aPostingSetRowAppearsAtMostOnce` asserts `ledger_entries_posting_set_key`
+  by name so it cannot pass on the new trigger's exception instead.
 - [x] T513 Write the concurrency regression test for T512's goal lock. **Done 2026-12-01.**
   `RefundGoalLockIT` holds the goal row in one transaction and starts `RefundCompletionService.process`
   on another; if the completion honours the lock it cannot reach `SUCCEEDED` while the row is held.
