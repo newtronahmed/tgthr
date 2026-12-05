@@ -14,11 +14,15 @@
 --
 -- This depends on READ COMMITTED. Each statement takes a fresh snapshot, so a writer that waited on
 -- the lock re-reads against a view that includes the predecessor's committed rows. Under REPEATABLE
--- READ the snapshot predates the wait and the guard would pass when it should fail. The application
--- uses the default isolation level; revisit this trigger if that ever changes.
+-- READ the snapshot predates the wait and the guard would pass when it should fail. No transaction
+-- that writes ledger entries sets a non-default isolation level today; a future writer under
+-- REPEATABLE READ must revisit this trigger rather than assume it still holds.
 
--- Keeps the per-goal aggregate a bounded scan of that goal's GOAL_POOL history rather than a walk
--- over every ledger row. ADR 0021 flags this cost as the main ongoing price of the guard.
+-- Supports the per-goal aggregate below. The aggregate's only predicate on ledger_entries is
+-- `account = 'GOAL_POOL'`; attribution comes from joined tables, so this keeps the scan to GOAL_POOL
+-- rows across all goals rather than the whole ledger. ADR 0021 flags the aggregate cost as the main
+-- ongoing price of the guard; if it ever proves material, restructure the aggregate into two
+-- indexed subqueries or adopt the ADR's `goal_id` column alternative.
 CREATE INDEX idx_ledger_entries_goal_pool
     ON ledger_entries (contribution_id, payout_id)
     WHERE account = 'GOAL_POOL';
@@ -79,9 +83,32 @@ BEGIN
     -- (hashtext of the phone hash) and operator guards (hashtext of a literal).
     PERFORM pg_advisory_xact_lock(hashtext('goal-pool:' || resolved_goal::text));
 
-    -- Mirrors PayoutRepository.goalPoolBalance: a contribution OR a payout attributes an entry. The
-    -- two agree only while the ambiguity raise above is in force, because that `or` would
-    -- double-count an entry carrying both linkage columns.
+    -- ADR 0021 requires that a posting set never touch more than one goal's GOAL_POOL: a
+    -- transaction holding two goal locks could cycle with another taking them in the opposite
+    -- order. Rejecting the set here is what makes that assumption enforceable rather than trusted.
+    -- At commit time every row of the set is visible to this transaction. Rows that resolve to no
+    -- goal are excluded; their own invocation raises the attribution error.
+    IF EXISTS (
+        SELECT 1
+        FROM ledger_entries le
+        LEFT JOIN contributions c ON c.id = le.contribution_id
+        LEFT JOIN payouts p ON p.id = le.payout_id
+        WHERE le.posting_set_id = NEW.posting_set_id
+          AND le.account = 'GOAL_POOL'
+          AND coalesce(c.goal_id, p.goal_id) IS NOT NULL
+          AND coalesce(c.goal_id, p.goal_id) IS DISTINCT FROM resolved_goal
+    ) THEN
+        RAISE EXCEPTION
+            'posting set % touches more than one goal''s GOAL_POOL; a multi-goal set can deadlock '
+            'against one taking the same locks in the opposite order',
+            NEW.posting_set_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- Mirrors PayoutRepository.goalPoolBalance. The two agree for every reachable row shape: an
+    -- entry carrying both linkage columns either points at one goal (PK joins still produce one
+    -- row, so the `or` matches once) or at two goals, which the attribution raise above already
+    -- refuses.
     SELECT coalesce(
                sum(CASE WHEN le.direction = 'CREDIT' THEN le.amount_minor_units
                         ELSE -le.amount_minor_units END), 0)

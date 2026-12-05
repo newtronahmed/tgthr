@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.groupcollections.support.ApiIntegrationTest;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 
 /**
@@ -15,6 +16,8 @@ import org.springframework.dao.DataIntegrityViolationException;
  * out.
  */
 class GoalPoolGuardIT extends ApiIntegrationTest {
+
+  @Autowired private com.groupcollections.payout.PayoutRepository payouts;
 
   @Test
   void aGoalPoolDebitThatOverdrawsItsGoalIsRejected() {
@@ -55,6 +58,62 @@ class GoalPoolGuardIT extends ApiIntegrationTest {
                     unattributed))
         .isInstanceOf(DataIntegrityViolationException.class)
         .hasMessageContaining("cannot be attributed to exactly one goal");
+  }
+
+  @Test
+  void aPostingSetTouchingTwoGoalsIsRejected() {
+    // ADR 0021: a transaction holding two goal locks could cycle with another taking them in the
+    // opposite order, so the set must be refused. `ledger_entries_payout_link_check` forces
+    // entry_type PAYOUT when a payout_id is present, so the second row is a PAYOUT row that also
+    // carries a contribution_id from the other goal.
+    UUID firstContribution = contributionWithPoolOf(1_000);
+    UUID secondContribution = contributionWithPoolOf(1_000);
+    UUID secondGoalPayout = payoutFor(secondContribution);
+    UUID postingSet = UUID.randomUUID();
+
+    assertThatThrownBy(
+            () ->
+                jdbc.update(
+                    """
+                    insert into ledger_entries
+                        (posting_set_id, contribution_id, payout_id, account, entry_type, direction,
+                         amount_minor_units, currency_code)
+                    values (?, ?, NULL, 'GOAL_POOL', 'ADJUSTMENT', 'CREDIT', 500, 'GHS'),
+                           (?, ?, ?, 'GOAL_POOL', 'PAYOUT', 'DEBIT', 500, 'GHS')
+                    """,
+                    postingSet,
+                    firstContribution,
+                    postingSet,
+                    secondContribution,
+                    secondGoalPayout))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("touches more than one goal");
+  }
+
+  @Test
+  void theGuardAgreesWithTheReadModelForTheSameGoal() {
+    // ADR 0021: the trigger's aggregate duplicates PayoutRepository.goalPoolBalance, so a drift
+    // between the two would let the guard pass or fail on a number the application never sees.
+    UUID contributionId = contributionWithPoolOf(1_000);
+    UUID goalId =
+        jdbc.queryForObject(
+            "select goal_id from contributions where id = ?", UUID.class, contributionId);
+    UUID debitSet = UUID.randomUUID();
+    jdbc.update(
+        """
+        insert into ledger_entries
+            (posting_set_id, contribution_id, account, entry_type, direction, amount_minor_units,
+             currency_code)
+        values (?, ?, 'GOAL_POOL', 'ADJUSTMENT', 'DEBIT', 400, 'GHS'),
+               (?, ?, 'PARTNER_HELD', 'ADJUSTMENT', 'CREDIT', 400, 'GHS')
+        """,
+        debitSet,
+        contributionId,
+        debitSet,
+        contributionId);
+
+    assertThat(payouts.goalPoolBalance(goalId).minorUnits()).isEqualTo(600);
+    assertThat(goalPoolBalance(contributionId)).isEqualTo(600);
   }
 
   @Test
@@ -118,6 +177,34 @@ class GoalPoolGuardIT extends ApiIntegrationTest {
         contributionId,
         amount);
     return contributionId;
+  }
+
+  private UUID payoutFor(UUID contributionId) {
+    UUID goalId =
+        jdbc.queryForObject(
+            "select goal_id from contributions where id = ?", UUID.class, contributionId);
+    UUID userId =
+        jdbc.queryForObject(
+            """
+            insert into users (phone_ciphertext, phone_hash)
+            values (?, ?)
+            returning id
+            """,
+            UUID.class,
+            new byte[32],
+            new byte[32]);
+    return jdbc.queryForObject(
+        """
+        insert into payouts
+            (id, goal_id, requested_by, amount_minor_units, fee_minor_units, net_minor_units,
+             state, idempotency_key, completed_at)
+        values (gen_random_uuid(), ?, ?, 500, 0, 500, 'COMPLETED', ?, now())
+        returning id
+        """,
+        UUID.class,
+        goalId,
+        userId,
+        "guard-payout-" + UUID.randomUUID());
   }
 
   private void postDebit(UUID contributionId, long amount, String postingSetSeed) {
