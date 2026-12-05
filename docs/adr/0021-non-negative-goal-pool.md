@@ -161,6 +161,10 @@ assert the trigger's total equals `goalPoolBalance` for the same goal.
   `ledger_entries_balanced` does not catch it: it checks per-set zero-sum, not the per-goal floor.
   The question is settled and the design below stands as written — the advisory lock is the
   mechanism, not an optimisation.
+
+  **Implemented in `V20__goal_pool_non_negative.sql`** as `ledger_entries_goal_pool_non_negative`.
+  With the trigger in place the same race leaves one commit and a pool of `0`. Neutering only the
+  `balance < 0` raise turns that test red, so the guard is load-bearing rather than decorative.
 - **The aggregate cost must be measured, not assumed.** The partial index is proposed to keep it
   bounded to one goal's history; if it still proves material on a long-lived goal, the `goal_id`
   column becomes the better trade.

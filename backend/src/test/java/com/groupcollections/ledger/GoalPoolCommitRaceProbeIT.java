@@ -10,7 +10,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,17 +26,17 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the other's row — both totals look non-negative and both commit, leaving the goal negative with
  * no error raised.
  *
- * <p><strong>Measured 2026-12-05: yes, it is reachable.</strong> Two transactions each debited
+ * <p><strong>Measured 2026-12-05: yes, it was reachable.</strong> Two transactions each debited
  * `1000` from a pool holding `1000`; both committed and the pool settled at `-1000`, reproducibly
  * across four runs. `ledger_entries_balanced` does not catch it because it asserts per-set
- * zero-sum, not a per-goal floor. ADR 0021's advisory lock is therefore justified by evidence, and
- * its unmeasured caveat is discharged.
+ * zero-sum, not a per-goal floor. ADR 0021's advisory lock was justified by evidence rather than
+ * argument.
  *
- * <p>The two tests below are a pair. `theCommitTimeSnapshotRaceIsReproducibleToday` asserts the
- * current, broken behaviour so the hole stays documented; it must be flipped in the same change
- * that lands T514's trigger. `oneOfTwoConcurrentDebitsIsRejectedOnceTheGuardExists` is that
- * change's acceptance test and is {@code @Disabled} until then. Leaving this test failing instead
- * would have been the worse option: a permanently red suite hides the next real failure.
+ * <p><strong>Closed by T514.</strong> `V20__goal_pool_non_negative` adds
+ * `ledger_entries_goal_pool_non_negative`, which serialises same-goal evaluation with a
+ * `pg_advisory_xact_lock` and refuses a negative total. The same race now yields exactly one commit
+ * and a pool of `0`. Both tests below assert the guarded behaviour; removing the trigger turns them
+ * red, which is the point.
  *
  * <p>It inserts raw ledger rows rather than posting through the services on purpose: the race is a
  * property of the deferred evaluation, and driving it through business logic would add locking that
@@ -49,31 +48,30 @@ class GoalPoolCommitRaceProbeIT extends ApiIntegrationTest {
   @Autowired private JdbcTemplate jdbc;
   @Autowired private PlatformTransactionManager transactionManager;
 
+  /**
+   * The evidence test, now inverted. It asserted today's broken behaviour until T514's trigger
+   * landed; it now asserts the guard is in force, so a regression that removes the trigger turns
+   * this red instead of silently restoring the hole.
+   */
   @Test
-  void theCommitTimeSnapshotRaceIsReproducibleToday() throws Exception {
-    // Evidence for ADR 0021, measured 2026-12-05: both debits commit and the pool lands at -1000.
-    // This test asserts the CURRENT behaviour so the hole is documented and cannot be forgotten.
-    // It is expected to FAIL the day T514's trigger lands — at which point flip it to
-    // `oneOfTwoConcurrentDebitsIsRejectedOnceTheGuardExists` and enable that one.
+  void theCommitTimeSnapshotRaceNoLongerCommitsBothDebits() throws Exception {
     RaceOutcome outcome = raceTwoDebits();
 
-    assertThat(outcome.results()).containsExactly("committed", "committed");
     assertThat(outcome.poolBalance())
         .as(
-            "GOAL_POOL ended at %d: the deferred trigger evaluated each transaction against a "
-                + "snapshot that excluded the other, so neither saw a negative total and both "
-                + "committed. INV-LEDGER-003 is violated with no error raised. ADR 0021's "
-                + "advisory lock is justified by measurement, not argument.",
+            "GOAL_POOL ended at %d: with the per-goal floor in place exactly one debit commits and "
+                + "the pool cannot go negative",
             outcome.poolBalance())
-        .isEqualTo(-1_000L);
+        .isGreaterThanOrEqualTo(0);
+    assertThat(outcome.results())
+        .as("both debits committing is the hole ADR 0021 exists to close")
+        .isNotEqualTo(List.of("committed", "committed"));
   }
 
   /**
-   * T514's acceptance test, held pending until the goal-pool trigger exists. When the trigger
-   * lands, remove {@code @Disabled}: the race must then produce exactly one commit and a
-   * non-negative pool.
+   * T514's acceptance test: with the per-goal floor in place the race must produce exactly one
+   * commit and a non-negative pool.
    */
-  @Disabled("pending: T514 adds the per-goal GOAL_POOL floor; enable when the trigger is in place")
   @Test
   void oneOfTwoConcurrentDebitsIsRejectedOnceTheGuardExists() throws Exception {
     RaceOutcome outcome = raceTwoDebits();
@@ -83,7 +81,7 @@ class GoalPoolCommitRaceProbeIT extends ApiIntegrationTest {
         .isGreaterThanOrEqualTo(0);
     assertThat(outcome.results())
         .as("exactly one debit should win; both cannot")
-        .containsExactlyInAnyOrder("committed", "rolled-back");
+        .containsExactlyInAnyOrder("committed", "rolled-back:DataIntegrityViolationException");
   }
 
   private RaceOutcome raceTwoDebits() throws Exception {

@@ -72,16 +72,23 @@ class LedgerPostingIT extends ApiIntegrationTest {
     UUID postingSet = UUID.randomUUID();
     insertBalanced(postingSet, 1_000);
 
+    // Asserts the unique constraint by name, not just the exception type. Once
+    // `ledger_entries_goal_pool_non_negative` exists, a row that also happens to be unattributable
+    // or overdrawing would raise the same exception class, and this test would pass for the wrong
+    // reason.
     assertThatThrownBy(
             () ->
                 jdbc.update(
                     """
                     insert into ledger_entries
-                        (posting_set_id, account, entry_type, direction, amount_minor_units)
-                    values (?, 'GOAL_POOL', 'CONTRIBUTION', 'CREDIT', 1_000)
+                        (posting_set_id, contribution_id, account, entry_type, direction,
+                         amount_minor_units)
+                    values (?, ?, 'GOAL_POOL', 'CONTRIBUTION', 'CREDIT', 1_000)
                     """,
-                    postingSet))
-        .isInstanceOf(DataIntegrityViolationException.class);
+                    postingSet,
+                    fixtureContribution()))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("ledger_entries_posting_set_key");
   }
 
   @Test
@@ -205,17 +212,54 @@ class LedgerPostingIT extends ApiIntegrationTest {
     assertThat(goalPoolBalance).isEqualTo(1_000);
   }
 
+  /**
+   * A `GOAL_POOL` entry must be attributable to exactly one goal once `V20`'s
+   * `ledger_entries_goal_pool_non_negative` trigger is in force, so the fixture seeds one confirmed
+   * contribution and hangs every balanced set off it. The pool is credited only as far as these
+   * sets require, so the non-negative floor holds.
+   */
+  private UUID ledgerFixtureContributionId;
+
+  private UUID fixtureContribution() {
+    if (ledgerFixtureContributionId == null) {
+      String slug = insertGoal("ledger-posting", "OPEN", null);
+      UUID goalId = jdbc.queryForObject("select id from goals where slug = ?", UUID.class, slug);
+      ledgerFixtureContributionId =
+          jdbc.queryForObject(
+              """
+              insert into contributions
+                  (id, goal_id, amount_minor_units, processing_fee_minor_units,
+                   platform_fee_minor_units, total_minor_units, currency_code, state,
+                   provider_reference, payer_phone_ciphertext, payer_phone_hash, idempotency_key,
+                   confirmed_at)
+              values (gen_random_uuid(), ?, 100000, 0, 0, 100000, 'GHS', 'CONFIRMED', ?, ?, ?, ?,
+                      now())
+              returning id
+              """,
+              UUID.class,
+              goalId,
+              "ledger-fixture-" + UUID.randomUUID(),
+              new byte[32],
+              new byte[32],
+              "ledger-fixture-" + UUID.randomUUID());
+    }
+    return ledgerFixtureContributionId;
+  }
+
   private void insertBalanced(UUID postingSet, long amountPesewas) {
+    UUID contributionId = fixtureContribution();
     jdbc.update(
         """
         insert into ledger_entries
-            (posting_set_id, account, entry_type, direction, amount_minor_units)
-        values (?, 'PARTNER_HELD', 'CONTRIBUTION', 'DEBIT', ?),
-               (?, 'GOAL_POOL', 'CONTRIBUTION', 'CREDIT', ?)
+            (posting_set_id, contribution_id, account, entry_type, direction, amount_minor_units)
+        values (?, ?, 'PARTNER_HELD', 'CONTRIBUTION', 'DEBIT', ?),
+               (?, ?, 'GOAL_POOL', 'CONTRIBUTION', 'CREDIT', ?)
         """,
         postingSet,
+        contributionId,
         amountPesewas,
         postingSet,
+        contributionId,
         amountPesewas);
   }
 }

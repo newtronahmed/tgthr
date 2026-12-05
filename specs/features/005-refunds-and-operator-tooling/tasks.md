@@ -212,22 +212,23 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   `RefundCompletionFailureTest` and `RefundVerificationJobResilienceTest` pin both paths, and each
   fails when its guard is removed.
 
-- [ ] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **ADR 0021
-  was accepted 2026-12-02, so this is now implementable.** The trigger needs a two-transaction
-  concurrency test, which T515's harness work makes possible — including the advisory-lock behaviour
-  ADR 0021 depends on, which was reasoned rather than measured and must be checked against a real
-  database before the design is trusted.
-  **The race is now measured, 2026-12-05** (`GoalPoolCommitRaceProbeIT`, run four times):
-  `theCommitTimeSnapshotRaceIsReproducibleToday` commits both concurrent debits and leaves `GOAL_POOL`
-  at `-1000` on every run. `INV-LEDGER-003` is violated with no error raised, so ADR 0021's advisory
-  lock is justified by measurement rather than argument. The trigger's own acceptance test is written
-  and held `@Disabled` in `oneOfTwoConcurrentDebitsIsRejectedOnceTheGuardExists`; enabling it is the
-  definition of done for this task, and `theCommitTimeSnapshotRaceIsReproducibleToday` must be flipped
-  in the same change because it asserts today's broken behaviour.
-  `assert_posting_set_balanced` enforces only per-set zero-sum and single currency, so today the only
-  thing preventing an overdraw is lock ordering — a property of application code, which the next
-  writer can forget. A deferred constraint trigger evaluating the affected goal's `GOAL_POOL` total at
-  commit would make the invariant structural, in the same spirit as the existing balance trigger.
+- [x] T514 Add a database backstop that a per-goal `GOAL_POOL` balance cannot go negative. **Done
+  2026-12-05.** `V20__goal_pool_non_negative.sql` adds `ledger_entries_goal_pool_non_negative`, a
+  `DEFERRABLE INITIALLY DEFERRED` constraint trigger that attributes the new row to exactly one goal,
+  takes `pg_advisory_xact_lock(hashtext('goal-pool:' || goal))`, recomputes that goal's `GOAL_POOL`
+  total from all entries, and raises when it would go negative. Attribution ambiguity **fails**
+  rather than passing (ADR 0021's "ambiguity must fail" rule): an entry resolving to zero or more than
+  one goal raises, so no `COALESCE` can silently skip the guard.
+  The advisory lock is justified by measurement, not argument. Before the trigger,
+  `GoalPoolCommitRaceProbeIT` showed both concurrent debits committing and `GOAL_POOL` settling at
+  `-1000` on four consecutive runs; with it, exactly one commits and the pool stays at `0`.
+  Verified by mutation: neutering only the `balance < 0` raise turns `GoalPoolCommitRaceProbeIT`'s two
+  tests and `GoalPoolGuardIT.aGoalPoolDebitThatOverdrawsItsGoalIsRejected` red, so the tests depend on
+  the check rather than on the trigger merely existing. `GoalPoolGuardIT` also pins the
+  no-linkage raise, the exact-balance boundary and that `SUSPENSE` is untouched.
+  `LedgerPostingIT.insertBalanced` now hangs its `GOAL_POOL` entries off a seeded contribution, as
+  ADR 0021 predicted, and `aPostingSetRowAppearsAtMostOnce` asserts `ledger_entries_posting_set_key`
+  by name so it cannot pass on the new trigger's exception instead.
 - [x] T513 Write the concurrency regression test for T512's goal lock. **Done 2026-12-01.**
   `RefundGoalLockIT` holds the goal row in one transaction and starts `RefundCompletionService.process`
   on another; if the completion honours the lock it cannot reach `SUCCEEDED` while the row is held.
