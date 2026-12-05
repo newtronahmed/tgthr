@@ -217,12 +217,17 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   concurrency test, which T515's harness work makes possible — including the advisory-lock behaviour
   ADR 0021 depends on, which was reasoned rather than measured and must be checked against a real
   database before the design is trusted.
+  **The race is now measured, 2026-12-05** (`GoalPoolCommitRaceProbeIT`, run four times):
+  `theCommitTimeSnapshotRaceIsReproducibleToday` commits both concurrent debits and leaves `GOAL_POOL`
+  at `-1000` on every run. `INV-LEDGER-003` is violated with no error raised, so ADR 0021's advisory
+  lock is justified by measurement rather than argument. The trigger's own acceptance test is written
+  and held `@Disabled` in `oneOfTwoConcurrentDebitsIsRejectedOnceTheGuardExists`; enabling it is the
+  definition of done for this task, and `theCommitTimeSnapshotRaceIsReproducibleToday` must be flipped
+  in the same change because it asserts today's broken behaviour.
   `assert_posting_set_balanced` enforces only per-set zero-sum and single currency, so today the only
   thing preventing an overdraw is lock ordering — a property of application code, which the next
   writer can forget. A deferred constraint trigger evaluating the affected goal's `GOAL_POOL` total at
   commit would make the invariant structural, in the same spirit as the existing balance trigger.
-  Implementation also needs a two-transaction concurrency test, which T515's harness work now makes
-  possible.
 - [x] T513 Write the concurrency regression test for T512's goal lock. **Done 2026-12-01.**
   `RefundGoalLockIT` holds the goal row in one transaction and starts `RefundCompletionService.process`
   on another; if the completion honours the lock it cannot reach `SUCCEEDED` while the row is held.
