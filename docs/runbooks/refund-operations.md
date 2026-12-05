@@ -161,6 +161,40 @@ from operator_actions where subject_id = '<contribution-id>' order by id;
 Never `update` or `delete` `ledger_entries`, `refund_events`, `operator_actions` or
 `reconciliation_resolutions`.
 
+### Is any goal pool negative?
+
+`INV-LEDGER-003` forbids a negative `GOAL_POOL` balance. `V20`'s
+`ledger_entries_goal_pool_non_negative` trigger prevents new ones, but a constraint trigger validates
+only rows being written, so a balance made negative *before* `V20` landed would survive the
+migration. Run this read-only query to find any:
+
+```sql
+select coalesce(c.goal_id, p.goal_id) as goal_id,
+       sum(case when le.direction = 'CREDIT' then le.amount_minor_units
+                else -le.amount_minor_units end) as balance_minor_units
+from ledger_entries le
+left join contributions c on c.id = le.contribution_id
+left join payouts p on p.id = le.payout_id
+where le.account = 'GOAL_POOL'
+group by coalesce(c.goal_id, p.goal_id)
+having sum(case when le.direction = 'CREDIT' then le.amount_minor_units
+                else -le.amount_minor_units end) < 0
+order by goal_id;
+```
+
+It attributes entries the same way the trigger and `PayoutRepository.goalPoolBalance` do, so a clean
+result is meaningful. `GoalPoolNegativeQueryIT` pins that the query stays silent on a healthy pool and
+reports the goals that are genuinely negative; if the query and the guard ever drift, that test fails.
+
+An empty result is the expected state. The query only matters on a database that already holds ledger
+rows written before `V20`.
+
+**If it does report a goal, do not reach for `update` or `delete`.** A correction is a new entry, but
+note the trap: on a goal sitting at `-1000`, the trigger refuses *every* later `GOAL_POOL` posting
+whose resulting total is still negative — including a corrective credit of `400`. Only a single credit
+that clears the whole deficit (`>= 1000`) passes. Decide the repair deliberately, with a CODEOWNER,
+rather than trying a partial correction and being refused.
+
 ## 7. Paystack refund go-live checklist
 
 1. T401 recorded in section 9: Paystack **retains** the processing fee `F`, so keep

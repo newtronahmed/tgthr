@@ -192,17 +192,24 @@ Found while preparing the refund-posting sign-off record, by a fresh-context rev
   **Fix landed 2026-11-30:** `succeed` takes `goals.lockById(refund.goalId())` as its first
   statement, before the contribution row, with the ordering rationale recorded in code. **The
   concurrency regression test now exists (T513). Closes when that test is merged.
-- [ ] T516 Repair or alert on a pre-existing negative `GOAL_POOL` before V20 meets live data.
-  **Review finding, 2026-12-05.** `ledger_entries_goal_pool_non_negative` is a constraint trigger,
-  so it validates new `INSERT`s only: V20 applies cleanly to a database that already holds a negative
-  per-goal pool, and the T512-class bug that produced `-1000` in `GoalPoolCommitRaceProbeIT` was
-  reachable, so the risk is real rather than theoretical. Worse, on such a goal *every* later
-  `GOAL_POOL` posting raises, including a corrective credit smaller than the deficit, which blocks
-  CLAUDE.md's "corrections are new entries" repair path — only a credit that clears the whole deficit
-  passes. Needs: a pre-deploy query that alerts on any negative per-goal pool, and a documented repair
-  path (a repair migration, or a whitelisted corrective posting that the trigger tolerates). No
-  production database has been found to hold a negative pool; this is a pre-deploy gate, not a
-  confirmed incident.
+- [ ] T516 Be ready to detect and repair a pre-existing negative `GOAL_POOL` **if and when** `V20`
+  is applied to a database that already holds ledger rows. **Conditional, not an open blocker.**
+  `ledger_entries_goal_pool_non_negative` is a constraint trigger, so it validates new `INSERT`s
+  only: a balance made negative before `V20` landed survives the migration, and on such a goal every
+  later `GOAL_POOL` posting is refused until one credit clears the whole deficit — including a
+  corrective credit smaller than the deficit, which is the trap for the "corrections are new entries"
+  rule.
+  **Why this is not currently reachable (checked 2026-12-05):** the repository has no deployment
+  configuration, CI runs tests only, `infra/docker-compose.yml` is local dev, the `infra_pgdata` volume
+  exists but is empty (4 KB, never initialised with data), no migration in `V1`–`V20` inserts rows,
+  and every test gets a throwaway Testcontainers database. Every database that will run `V20` starts
+  with an empty `ledger_entries`, and an empty table cannot hold a negative balance.
+  **What is done:** the detection query is in `docs/runbooks/refund-operations.md` §6 ("Is any goal
+  pool negative?"), with the trap recorded, and `GoalPoolNegativeQueryIT` pins that it agrees with the
+  guard. **What is deliberately not done:** a repair migration. Compensating a pool that has never
+  been negative would be speculative, and the correct repair depends on which goal and why, which is
+  better decided when it happens.
+  **Reopen as a release gate** if `V20` is ever applied to a database with pre-`V20` ledger history.
 - [x] T515 Make the integration harness able to support a concurrency test. **Done 2026-12-01.** The  Hikari pool size was registered in `ApiIntegrationTest.partnerProperties` as a
   `@DynamicPropertySource`, which outranks `@TestPropertySource`, so a test asking for 4 silently kept
   2 — confirmed by reading the resolved property back, not assumed. Two attempts to override it from
