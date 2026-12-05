@@ -28,3 +28,8 @@ __pycache__/
 *.pyc
 
 *.tsbuildinfo
+
+# Local docker-compose port overrides (machine-specific)
+infra/docker-compose.override.yml
+.dev-logs/
+.dev-pids/
