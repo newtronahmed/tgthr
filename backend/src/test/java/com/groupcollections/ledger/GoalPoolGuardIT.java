@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.groupcollections.support.ApiIntegrationTest;
+import com.groupcollections.support.Criterion;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,6 +21,7 @@ class GoalPoolGuardIT extends ApiIntegrationTest {
   @Autowired private com.groupcollections.payout.PayoutRepository payouts;
 
   @Test
+  @Criterion("INV-LEDGER-003")
   void aGoalPoolDebitThatOverdrawsItsGoalIsRejected() {
     UUID contributionId = contributionWithPoolOf(1_000);
 
