@@ -109,12 +109,18 @@ Criteria: AC-REFUND-009, AC-REFUND-010, AC-OPS-007, AC-OPS-008
   escalation, dual-control bypass, stale step-up).
 - [x] T492 Run `make check`, web checks and E2E; remove every `@Disabled` marker for P1.
 - [x] T493 Update the spec status and `specs/README.md` to Implemented.
-- [ ] T494 Fresh CODEOWNER review of the refund posting before merge.
+- [x] T494 Fresh CODEOWNER review of the refund posting before merge. **Signed off 2026-12-02:
+  verdict pass with follow-ups.** The record is `docs/reviews/FEAT-005.md` ("Review: refund posting
+  path — CODEOWNER sign-off"); every blocker it raised is fixed and proven by a test on `main`. The
+  owner is the only CODEOWNER and authored every refund PR, so this is a self-review by the
+  organisation that wrote the code, not an independent second opinion — stated in the record rather
+  than implied.
 - [x] T495 Write `docs/runbooks/refund-operations.md` and the operator identity/account-recovery
   runbook.
 - [ ] T496 Record the sandbox fee-return sign-off and complete the live provider enablement checklist.
-  **Fee-return sign-off recorded 2026-11-26 (runbook section 9). Remaining: T494, which is the only
-  hard gate on setting `REFUND_PROVIDER=paystack`; steps 5–6 of the checklist must then be walked.**
+  **Fee-return sign-off recorded 2026-11-26 (runbook section 9); T494 signed off 2026-12-02.** No
+  hard gate remains on setting `REFUND_PROVIDER=paystack`; steps 5–6 of the checklist must then be
+  walked, and T514's backstop is still outstanding.**
 
 ## Review follow-ups (2026-11-15)
 
