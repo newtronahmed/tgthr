@@ -25,3 +25,4 @@ One decision per file, numbered, never edited once accepted (supersede instead).
 | [0019](0019-platform-revenue-account.md) | Dedicated platform-revenue account | Accepted |
 | [0020](0020-refund-verification-window.md) | Refund verification must outlast the provider's refund window | Accepted |
 | [0021](0021-non-negative-goal-pool.md) | A negative goal pool is unrepresentable in the database | Accepted |
+| [0022](0022-ec2-staging-deployment.md) | Single EC2 VPS with Docker Compose and Caddy for staging | Accepted |

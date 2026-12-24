@@ -1,0 +1,89 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-collections}
+      POSTGRES_USER: ${DATABASE_USER:-collections}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER:-collections} -d ${DATABASE_NAME:-collections}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    image: ${BACKEND_IMAGE:-tgthr-backend:staging}
+    build:
+      context: ../backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/${DATABASE_NAME:-collections}
+      DATABASE_USER: ${DATABASE_USER:-collections}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD is required}
+      PAYSTACK_BASE_URL: ${PAYSTACK_BASE_URL:-https://api.paystack.co}
+      PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:?PAYSTACK_SECRET_KEY is required}
+      ACCOUNT_RESOLVER: ${ACCOUNT_RESOLVER:-paystack}
+      PAYER_PHONE_KEY: ${PAYER_PHONE_KEY:?PAYER_PHONE_KEY is required}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      WEB_ORIGIN: https://${STAGING_DOMAIN:?STAGING_DOMAIN is required}
+      SMS_PROVIDER: ${SMS_PROVIDER:-arkesel}
+      ARKESEL_SMS_API_KEY: ${ARKESEL_SMS_API_KEY:-}
+      ARKESEL_SENDER_ID: ${ARKESEL_SENDER_ID:-Tgthr}
+      ARKESEL_SANDBOX: ${ARKESEL_SANDBOX:-true}
+      PAYOUT_ENABLED: ${PAYOUT_ENABLED:-false}
+      PAYOUT_EXECUTION_ENABLED: ${PAYOUT_EXECUTION_ENABLED:-false}
+      PAYOUT_FEE_PROVIDER: ${PAYOUT_FEE_PROVIDER:-none}
+      PAYOUT_TRANSFER_PROVIDER: ${PAYOUT_TRANSFER_PROVIDER:-none}
+      OPERATOR_ENABLED: ${OPERATOR_ENABLED:-false}
+      REFUNDS_ENABLED: ${REFUNDS_ENABLED:-false}
+    mem_limit: 768m
+
+  web:
+    image: ${WEB_IMAGE:-tgthr-web:staging}
+    build:
+      context: ../web
+      args:
+        NEXT_PUBLIC_SITE_URL: https://${STAGING_DOMAIN:?STAGING_DOMAIN is required}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      API_BASE_URL: http://backend:8080/v1
+      NEXT_PUBLIC_SITE_URL: https://${STAGING_DOMAIN:?STAGING_DOMAIN is required}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      PAYOUTS_ENABLED: ${PAYOUTS_ENABLED:-false}
+    mem_limit: 384m
+
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+    # No host ports published: only cloudflared on the private Docker network reaches Caddy.
+    environment:
+      STAGING_DOMAIN: ${STAGING_DOMAIN:?STAGING_DOMAIN is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    mem_limit: 128m
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.4.0
+    restart: unless-stopped
+    depends_on:
+      - caddy
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}
+    mem_limit: 128m
+
+volumes:
+  pgdata:

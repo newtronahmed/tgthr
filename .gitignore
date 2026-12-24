@@ -20,6 +20,7 @@ web/blob-report/
 .env
 .env.*
 !.env.example
+!infra/.env.staging.example
 *.pem
 *.key
 
