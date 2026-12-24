@@ -1,0 +1,33 @@
+{
+	# Public HTTPS terminates at the Cloudflare Tunnel. Caddy serves plain HTTP on the
+	# private Docker network so only cloudflared can reach it.
+	auto_https off
+}
+
+http://{$STAGING_DOMAIN} {
+	encode zstd gzip
+
+	# Paystack signed callbacks go directly to the backend without going through the web BFF.
+	# Trusting CF-Connecting-IP is safe only because Caddy is unreachable from the public internet.
+	handle /v1/webhooks/momo {
+		reverse_proxy backend:8080 {
+			header_up Host {host}
+			header_up x-real-ip {http.request.header.CF-Connecting-IP}
+			header_up -x-forwarded-for
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+
+	# Everything else goes to the Next.js BFF. Overwrite x-real-ip with Cloudflare's authentic
+	# visitor address and strip any browser-supplied x-forwarded-for (trusted-client-ip.md).
+	handle {
+		reverse_proxy web:3000 {
+			header_up Host {host}
+			header_up x-real-ip {http.request.header.CF-Connecting-IP}
+			header_up -x-forwarded-for
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+		}
+	}
+}

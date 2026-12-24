@@ -6,6 +6,7 @@ import { OrganizerNav } from "@/components/organizer-nav";
 import { OrganizerPayouts } from "@/components/organizer-payouts";
 import { formatDateTime, formatGhs } from "@/lib/money";
 import { getOrganizerGoal, getOrganizerProfile } from "@/lib/organizer";
+import { isPayoutsEnabled } from "@/lib/payout-flag";
 
 export const dynamic = "force-dynamic";
 
@@ -103,7 +104,7 @@ export default async function OrganizerGoalPage({
         </dl>
       </section>
 
-      <OrganizerPayouts goalId={goal.id} />
+      <OrganizerPayouts goalId={goal.id} enabled={isPayoutsEnabled()} />
 
       <div className="mt-4">
         {goal.status === "OPEN" ? (

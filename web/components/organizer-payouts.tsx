@@ -2,9 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { formatDateTime, formatGhs, parseGhsToPesewas } from "@/lib/money";
+import { PAYOUTS_DISABLED_NOTICE } from "@/lib/payout-flag";
 import type { PayoutView } from "@/lib/types";
 
-export function OrganizerPayouts({ goalId }: { goalId: string }) {
+export function OrganizerPayouts({
+  goalId,
+  enabled = true,
+}: {
+  goalId: string;
+  enabled?: boolean;
+}) {
   const [payouts, setPayouts] = useState<PayoutView[]>([]);
   const [amount, setAmount] = useState("10.00");
   const [message, setMessage] = useState<string | null>(null);
@@ -20,6 +27,9 @@ export function OrganizerPayouts({ goalId }: { goalId: string }) {
   }
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     let cancelled = false;
     fetch(`/api/organizer/goals/${encodeURIComponent(goalId)}/payouts`, { cache: "no-store" })
       .then(async (response) => {
@@ -31,7 +41,21 @@ export function OrganizerPayouts({ goalId }: { goalId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [goalId]);
+  }, [goalId, enabled]);
+
+  if (!enabled) {
+    return (
+      <section className="mt-4 rounded-3xl border border-amber-200 bg-amber-50 p-5 shadow-soft-card">
+        <h2 className="text-xs font-extrabold uppercase tracking-[0.12em] text-amber-800">
+          Payouts
+        </h2>
+        <p className="mt-2 text-sm font-bold text-amber-950">{PAYOUTS_DISABLED_NOTICE.title}</p>
+        <p className="mt-1 text-xs leading-relaxed text-amber-900">
+          {PAYOUTS_DISABLED_NOTICE.body}
+        </p>
+      </section>
+    );
+  }
 
   async function request(event: React.FormEvent) {
     event.preventDefault();

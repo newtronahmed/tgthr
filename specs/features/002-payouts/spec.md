@@ -152,6 +152,7 @@ the transfer once on completion.
 | AC-PAYOUT-025 | P1 | Given a held or completed payout, when a contributor views the goal, then amount/fee/state/hold are visible, a report can be stored and alerted, and no phone is exposed. | Integration |
 | AC-PAYOUT-026 | P1 | Given a completed payout, when funded contributors are notified, then each payer receives one notification and repeat processing does not duplicate it. | Integration |
 | AC-PAYOUT-027 | P1 | Given an EXECUTING payout older than the stuck threshold, when the verification sweep runs, then it is flagged once with an alert and event, no provider call and no ledger posting, and it stays EXECUTING for operator verification. | Integration |
+| AC-PAYOUT-028 | P1 | Given payouts are disabled by configuration (`PAYOUTS_ENABLED=false`), when an organizer views a goal, then the payout request form is hidden and a withdrawals-coming-soon / manual-settlement notice is shown without calling the disabled payout API. | Unit |
 
 ## Failure modes and edge cases
 
